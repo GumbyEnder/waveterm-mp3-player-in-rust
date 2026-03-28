@@ -43,16 +43,10 @@ fn parse_args() -> Cli {
                 }
             }
             "--no-cache" => no_cache = true,
-            value if root.is_none() && !value.starts_with("-") => root = Some(value.to_string()),
+            value if root.is_none() && !value.starts_with('-') => root = Some(value.to_string()),
             _ => {}
         }
     }
 
-    Cli {
-        root,
-        full_scan,
-        visuals,
-        visual_mode,
-        no_cache,
-    }
+    Cli { root, full_scan, visuals, visual_mode, no_cache }
 }
