@@ -101,13 +101,13 @@ impl App {
     fn run(&mut self) -> Result<(), Box<dyn Error>> {
         enable_raw_mode()?;
         let mut stdout = stdout();
-        execute!(stdout, EnterAlternateScreen, Hide)?;
+        execute!(stdout, EnterAlternateScreen, Hide, crossterm::event::EnableMouseCapture)?;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
 
         let result = self.event_loop(&mut terminal);
 
-        let _ = execute!(terminal.backend_mut(), Show, LeaveAlternateScreen);
+        let _ = execute!(terminal.backend_mut(), Show, LeaveAlternateScreen, crossterm::event::DisableMouseCapture);
         let _ = disable_raw_mode();
         self.save_state();
         result
@@ -127,6 +127,7 @@ impl App {
             if event::poll(Duration::from_millis(40))? {
                 match event::read()? {
                     Event::Key(key) => self.handle_key(key),
+                    Event::Mouse(mouse) => self.handle_mouse(mouse),
                     Event::Resize(_, _) => {}
                     _ => {}
                 }
@@ -253,6 +254,45 @@ impl App {
         }
     }
 
+    fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        use crossterm::event::{MouseEventKind, MouseButton};
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                // Layout: areas[0]=3, areas[1]=3, areas[2]=5, areas[3]=tracks/queue
+                let header_rows: u16 = 3 + 3 + 5; // status + progress + visual
+                let list_content_start = header_rows + 1; // +1 for border
+                let click_row = mouse.row;
+                if click_row >= list_content_start {
+                    let relative = (click_row - list_content_start) as usize;
+                    let target = relative;
+                    if target < self.filtered.len() {
+                        self.selected = target;
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                // Right-click: play the clicked track
+                let header_rows: u16 = 3 + 3 + 5;
+                let list_content_start = header_rows + 1;
+                let click_row = mouse.row;
+                if click_row >= list_content_start {
+                    let relative = (click_row - list_content_start) as usize;
+                    if relative < self.filtered.len() {
+                        self.selected = relative;
+                        let _ = self.play_selected();
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                self.move_selection(-3);
+            }
+            MouseEventKind::ScrollDown => {
+                self.move_selection(3);
+            }
+            _ => {}
+        }
+    }
+
     fn move_selection(&mut self, delta: isize) {
         if self.filtered.is_empty() {
             self.selected = 0;
@@ -301,6 +341,10 @@ impl App {
     }
 
     fn enqueue_selected(&mut self) {
+        if self.last_nav_time.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        self.last_nav_time = Instant::now();
         if let Some(track) = self.selected_track() {
             self.queue.push(track.path.clone());
             self.queue_selected = self.queue.len().saturating_sub(1);
@@ -626,8 +670,9 @@ impl App {
             .constraints([
                 Constraint::Length(3),
                 Constraint::Length(3),
-                Constraint::Length(3),
-                Constraint::Min(8),
+                Constraint::Length(5),
+                Constraint::Min(6),
+                Constraint::Length(1),
             ])
             .split(f.size());
 
@@ -691,36 +736,13 @@ impl App {
         );
 
         // Bottom area: split horizontally into tracks (left) and queue sidebar (right)
-        let bottom_area = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(6),
-            ])
-            .split(areas[3]);
-
-        let selected_text = self
-            .selected_track()
-            .map(|track| track.display())
-            .unwrap_or_else(|| String::from("<none>"));
-        let notice_text = self.notice.as_ref().map(|msg| format!(" | {}", msg)).unwrap_or_default();
-        let info_line = format!(
-            "selected: {} | loading: {}{}", selected_text, self.loading, notice_text);
-        f.render_widget(
-            Paragraph::new(info_line)
-                .block(Block::default().borders(Borders::ALL).title("Info")
-                    .border_style(Style::default().fg(border_color)))
-                .wrap(Wrap { trim: true }),
-            bottom_area[0],
-        );
-
         let main_split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Percentage(70),
                 Constraint::Percentage(30),
             ])
-            .split(bottom_area[1]);
+            .split(areas[3]);
 
         // Track list (left)
         let mut list_state = ListState::default();
@@ -784,27 +806,14 @@ impl App {
             .highlight_style(Style::default().fg(highlight_fg).add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
         f.render_stateful_widget(queue_list, main_split[1], &mut queue_list_state);
-    }
 
-    fn queue_summary(&self, max_items: usize) -> String {
-        if self.queue.is_empty() {
-            return String::from("<empty>");
-        }
-        self.queue
-            .iter()
-            .enumerate()
-            .take(max_items)
-            .map(|(idx, path)| {
-                let marker = if idx == self.queue_selected { ">" } else { " " };
-                let label = path
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| path.display().to_string());
-                format!("{} {}", marker, label)
-            })
-            .collect::<Vec<_>>()
-            .join(" | ")
+        // Help line at the bottom
+        let help = "/ search  enter play  space pause  ←→ seek  a queue  c clear  x rm  +- vol  z shuf  t rpt  o rpt1  v visual  k skin  q quit";
+        f.render_widget(
+            Paragraph::new(help)
+                .style(Style::default().fg(Color::DarkGray)),
+            areas[4],
+        );
     }
 
     fn visual_line(&self, width: usize) -> String {

@@ -186,33 +186,7 @@ impl PlayerBackend {
         format!("{} / {}", elapsed, total)
     }
 
-    pub fn remaining_text(&self) -> String {
-        match self.total_duration {
-            Some(total) if total > self.elapsed() => format_duration(total - self.elapsed()),
-            Some(_) => String::from("00:00"),
-            None => String::from("--:--"),
-        }
-    }
 
-    pub fn status_text(&self) -> String {
-        match self.state {
-            PlaybackState::Stopped => self.reason.clone(),
-            PlaybackState::Playing => self
-                .current
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|v| v.to_str())
-                .map(|name| format!("playing: {name}"))
-                .unwrap_or_else(|| String::from("playing")),
-            PlaybackState::Paused => self
-                .current
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|v| v.to_str())
-                .map(|name| format!("paused: {name}"))
-                .unwrap_or_else(|| String::from("paused")),
-        }
-    }
 }
 
 fn format_duration(duration: Duration) -> String {
