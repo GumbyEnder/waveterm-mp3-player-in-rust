@@ -430,7 +430,7 @@ impl App {
     }
 
     fn cycle_visual_mode(&mut self) {
-        let modes = ["pulse", "bars", "wave", "spectrum", "bounce", "rain", "heartbeat", "equalizer", "minimal"];
+        let modes = ["pulse", "bars", "wave", "spectrum", "bounce", "rain", "heartbeat", "equalizer", "starfield", "matrix", "fireworks", "dna", "minimal"];
         let current = modes.iter().position(|m| *m == self.config.visual_mode).unwrap_or(0);
         let next = (current + 1) % modes.len();
         self.config.visual_mode = modes[next].to_string();
@@ -707,7 +707,7 @@ impl App {
                 format!("♫ {}{}", track.display(), dur)
             })
             .unwrap_or_else(|| String::from("♫ idle — select a track and press enter"));
-        let visual = self.visual_line(areas[2].width as usize);
+        let visual_lines = self.visual_spans(areas[2].width.saturating_sub(2) as usize, 3);
 
         let (progress_fg, progress_bg, _, border_color) = self.skin_colors();
         f.render_widget(
@@ -727,10 +727,9 @@ impl App {
             areas[1],
         );
         f.render_widget(
-            Paragraph::new(visual)
-                .block(Block::default().borders(Borders::ALL).title("Visual")
-                    .border_style(Style::default().fg(border_color)))
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(visual_lines)
+                .block(Block::default().borders(Borders::ALL).title(format!("Visual [{}]", self.config.visual_mode))
+                    .border_style(Style::default().fg(border_color))),
             areas[2],
         );
 
@@ -815,131 +814,365 @@ impl App {
         );
     }
 
-    fn visual_line(&self, width: usize) -> String {
+    fn visual_spans(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
         let mode = if self.config.visual_mode == "auto" {
             if self.now_playing.is_some() { "pulse" } else { "minimal" }
         } else {
             self.config.visual_mode.as_str()
         };
-
-        let label = match self.player.state() {
-            PlaybackState::Playing => "playing",
-            PlaybackState::Paused => "paused",
-            PlaybackState::Stopped => "stopped",
-        };
-
-        let body = match mode {
-            "bars" => self.bars_visual(width.saturating_sub(20)),
-            "wave" => self.wave_visual(width.saturating_sub(20)),
-            "spectrum" => self.spectrum_visual(width.saturating_sub(20)),
-            "bounce" => self.bounce_visual(width.saturating_sub(20)),
-            "rain" => self.rain_visual(width.saturating_sub(20)),
-            "heartbeat" => self.heartbeat_visual(width.saturating_sub(20)),
-            "equalizer" => self.equalizer_visual(width.saturating_sub(20)),
-            "minimal" => format!(
-                "{} · {}",
-                label,
-                self.now_playing
-                    .as_ref()
-                    .and_then(|p| self.track_by_path(p.to_string_lossy().as_ref()))
-                    .map(|t| t.display())
-                    .unwrap_or_else(|| String::from("idle"))
-            ),
-            _ => self.pulse_visual(width.saturating_sub(20)),
-        };
-
-        format!("visual [{}]: {}", mode, body)
+        let (c1, c2, c3) = self.visual_colors();
+        match mode {
+            "bars" => self.bars_spans(width, rows, c1, c2, c3),
+            "wave" => self.wave_spans(width, rows, c1, c2),
+            "spectrum" => self.spectrum_spans(width, rows, c1, c2, c3),
+            "bounce" => self.bounce_spans(width, rows, c1, c2),
+            "rain" => self.rain_spans(width, rows, c1, c2, c3),
+            "heartbeat" => self.heartbeat_spans(width, rows, c1, c2),
+            "equalizer" => self.equalizer_spans(width, rows, c1, c2, c3),
+            "starfield" => self.starfield_spans(width, rows, c1, c2),
+            "matrix" => self.matrix_spans(width, rows, c1),
+            "fireworks" => self.fireworks_spans(width, rows, c1, c2, c3),
+            "dna" => self.dna_spans(width, rows, c1, c2),
+            "minimal" => self.minimal_spans(width, rows),
+            _ => self.pulse_spans(width, rows, c1, c2),
+        }
     }
 
-    fn pulse_visual(&self, width: usize) -> String {
-        let frames = ["◐", "◓", "◑", "◒"];
-        let frame = frames[self.visual_tick % frames.len()];
-        let fill = "█".repeat((self.visual_tick % 8) + 1);
-        truncate(&format!("{} {} {}", frame, fill, frame), width)
+    fn visual_colors(&self) -> (Color, Color, Color) {
+        match self.skin_index {
+            1 => (Color::Cyan, Color::Magenta, Color::Blue),       // neon
+            2 => (Color::Yellow, Color::Rgb(255, 165, 0), Color::Red), // amber
+            3 => (Color::White, Color::Gray, Color::DarkGray),     // mono
+            4 => (Color::Green, Color::Red, Color::Yellow),        // retro
+            _ => (Color::Green, Color::Cyan, Color::Yellow),       // default
+        }
     }
 
-    fn bars_visual(&self, width: usize) -> String {
-        let heights = [1, 3, 5, 7, 4, 6, 2, 5];
-        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-        let mut out = String::new();
-        for (idx, height) in heights.iter().enumerate() {
-            out.push_str(glyphs[(self.visual_tick + idx + height) % glyphs.len()]);
+    fn pulse_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let glyphs = ['░', '▒', '▓', '█', '▓', '▒', '░', ' '];
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width {
+                let phase = self.visual_tick.wrapping_add(col).wrapping_add(row * 3);
+                let g = glyphs[phase % glyphs.len()];
+                let color = if (col + row) % 2 == 0 { c1 } else { c2 };
+                spans.push(Span::styled(g.to_string(), Style::default().fg(color)));
+            }
+            lines.push(Line::from(spans));
         }
-        truncate(&out, width)
+        lines
     }
 
-    fn wave_visual(&self, width: usize) -> String {
-        let frames = ["~", "≈", "≋", "≈"];
-        let mut out = String::new();
-        for i in 0..width.max(12) {
-            out.push_str(frames[(self.visual_tick + i) % frames.len()]);
-        }
-        truncate(&out, width)
-    }
-
-    fn spectrum_visual(&self, width: usize) -> String {
-        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-        let mut out = String::new();
-        for i in 0..width.min(32) {
-            let val = ((self.visual_tick as f64 * 0.3 + i as f64 * 0.7).sin() * 3.5 + 3.5) as usize;
-            out.push_str(glyphs[val.min(7)]);
-        }
-        truncate(&out, width)
-    }
-
-    fn bounce_visual(&self, width: usize) -> String {
-        let w = width.max(4);
-        let pos = self.visual_tick % (w * 2);
-        let ball_pos = if pos < w { pos } else { w * 2 - pos };
-        let mut out: Vec<char> = vec![' '; w];
-        if ball_pos < w {
-            out[ball_pos] = '●';
-        }
-        if ball_pos > 0 && ball_pos - 1 < w {
-            out[ball_pos - 1] = '·';
-        }
-        if ball_pos + 1 < w {
-            out[ball_pos + 1] = '·';
-        }
-        out.iter().collect()
-    }
-
-    fn rain_visual(&self, width: usize) -> String {
-        let drops = [".", ":", "|", "!", "│", "┃"];
-        let mut out = String::new();
-        for i in 0..width.min(48) {
-            let seed = (self.visual_tick.wrapping_mul(7) + i.wrapping_mul(13)) % 17;
-            if seed < 4 {
-                out.push_str(drops[seed % drops.len()]);
-            } else {
-                out.push(' ');
+    fn bars_spans(&self, width: usize, rows: usize, c1: Color, c2: Color, c3: Color) -> Vec<Line<'static>> {
+        let bar_glyphs = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let colors = [c1, c2, c3, c1, c2];
+        let num_bars = width.min(64);
+        let mut grid = vec![vec![(' ', Color::Reset); num_bars]; rows];
+        for col in 0..num_bars {
+            let phase = self.visual_tick as f64 * 0.35 + col as f64 * 0.9;
+            let height_f = (phase.sin() + 1.0) * 0.5 * (rows as f64 * 8.0);
+            let height = height_f as usize;
+            let full_rows = height / 8;
+            let remainder = height % 8;
+            for row in 0..rows {
+                let from_bottom = rows - 1 - row;
+                let color = colors[col % colors.len()];
+                if from_bottom < full_rows {
+                    grid[row][col] = ('█', color);
+                } else if from_bottom == full_rows && remainder > 0 {
+                    grid[row][col] = (bar_glyphs[remainder], color);
+                }
             }
         }
-        truncate(&out, width)
+        grid.iter().map(|row| {
+            Line::from(row.iter().map(|(ch, color)| {
+                Span::styled(ch.to_string(), Style::default().fg(*color))
+            }).collect::<Vec<_>>())
+        }).collect()
     }
 
-    fn heartbeat_visual(&self, width: usize) -> String {
-        let pattern = ["_", "_", "▁", "▃", "█", "▇", "▃", "▁", "_", "_", "_", "▁", "▅", "▃", "▁", "_"];
-        let mut out = String::new();
-        for i in 0..width.min(48) {
-            let idx = (self.visual_tick + i) % pattern.len();
-            out.push_str(pattern[idx]);
+    fn wave_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let wave_chars = ['·', '∘', '○', '◎', '●', '◎', '○', '∘'];
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width {
+                let phase = self.visual_tick as f64 * 0.4 + col as f64 * 0.3 + row as f64 * 2.0;
+                let val = ((phase.sin() + 1.0) * 3.5) as usize;
+                let ch = wave_chars[val.min(7)];
+                let color = if val > 4 { c1 } else { c2 };
+                spans.push(Span::styled(ch.to_string(), Style::default().fg(color)));
+            }
+            lines.push(Line::from(spans));
         }
-        truncate(&out, width)
+        lines
     }
 
-    fn equalizer_visual(&self, width: usize) -> String {
-        let bands = 16.min(width / 3);
-        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-        let mut out = String::new();
+    fn spectrum_spans(&self, width: usize, rows: usize, c1: Color, c2: Color, c3: Color) -> Vec<Line<'static>> {
+        let glyphs = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let colors = [c3, c2, c1];
+        let mut grid = vec![vec![(' ', Color::Reset); width.min(64)]; rows];
+        for col in 0..width.min(64) {
+            let p1 = (self.visual_tick as f64 * 0.25 + col as f64 * 0.5).sin();
+            let p2 = (self.visual_tick as f64 * 0.15 + col as f64 * 1.1).cos();
+            let height_f = ((p1 + p2 + 2.0) * 0.25) * (rows as f64 * 8.0);
+            let height = height_f as usize;
+            let full_rows = height / 8;
+            let remainder = height % 8;
+            for row in 0..rows {
+                let from_bottom = rows - 1 - row;
+                let color = colors[from_bottom % colors.len()];
+                if from_bottom < full_rows {
+                    grid[row][col] = ('█', color);
+                } else if from_bottom == full_rows && remainder > 0 {
+                    grid[row][col] = (glyphs[remainder], color);
+                }
+            }
+        }
+        grid.iter().map(|row| {
+            Line::from(row.iter().map(|(ch, color)| {
+                Span::styled(ch.to_string(), Style::default().fg(*color))
+            }).collect::<Vec<_>>())
+        }).collect()
+    }
+
+    fn bounce_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let w = width.max(4);
+        let mid_row = rows / 2;
+        let pos = self.visual_tick % (w * 2);
+        let ball_x = if pos < w { pos } else { w * 2 - pos };
+        let y_phase = self.visual_tick as f64 * 0.6;
+        let ball_y = ((y_phase.sin() + 1.0) * 0.5 * (rows.saturating_sub(1)) as f64) as usize;
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..w {
+                if row == ball_y && col == ball_x {
+                    spans.push(Span::styled("●", Style::default().fg(c1).add_modifier(Modifier::BOLD)));
+                } else if row == ball_y && (col == ball_x.wrapping_sub(1) || col == ball_x + 1) {
+                    spans.push(Span::styled("·", Style::default().fg(c2)));
+                } else if row == mid_row {
+                    spans.push(Span::styled("─", Style::default().fg(Color::DarkGray)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+
+    fn rain_spans(&self, width: usize, rows: usize, c1: Color, c2: Color, c3: Color) -> Vec<Line<'static>> {
+        let drops = ['│', '┃', '|', ':', '.'];
+        let colors = [c1, c2, c3];
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width.min(80) {
+                let seed = col.wrapping_mul(7919).wrapping_add(row.wrapping_mul(104729));
+                let fall_speed = (seed % 3) + 1;
+                let phase = (self.visual_tick.wrapping_mul(fall_speed).wrapping_add(seed)) % 11;
+                if phase < 3 {
+                    let ch = drops[(seed.wrapping_add(self.visual_tick)) % drops.len()];
+                    let color = colors[col % colors.len()];
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(color)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+
+    fn heartbeat_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let pattern_f: Vec<f64> = vec![0.0, 0.0, 0.1, 0.3, 1.0, 0.8, 0.3, 0.1, 0.0, 0.0, 0.0, 0.1, 0.6, 0.3, 0.1, 0.0];
+        let glyphs = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let w = width.min(80);
+        let mut grid = vec![vec![(' ', Color::Reset); w]; rows];
+        for col in 0..w {
+            let idx = (self.visual_tick + col) % pattern_f.len();
+            let height = (pattern_f[idx] * (rows as f64 * 8.0)) as usize;
+            let full_rows = height / 8;
+            let remainder = height % 8;
+            for row in 0..rows {
+                let from_bottom = rows - 1 - row;
+                let color = if pattern_f[idx] > 0.5 { c1 } else { c2 };
+                if from_bottom < full_rows {
+                    grid[row][col] = ('█', color);
+                } else if from_bottom == full_rows && remainder > 0 {
+                    grid[row][col] = (glyphs[remainder], color);
+                }
+            }
+        }
+        grid.iter().map(|row| {
+            Line::from(row.iter().map(|(ch, color)| {
+                Span::styled(ch.to_string(), Style::default().fg(*color))
+            }).collect::<Vec<_>>())
+        }).collect()
+    }
+
+    fn equalizer_spans(&self, width: usize, rows: usize, c1: Color, c2: Color, c3: Color) -> Vec<Line<'static>> {
+        let glyphs = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let colors = [c1, c2, c3];
+        let bands = (width / 2).min(40);
+        let mut grid = vec![vec![(' ', Color::Reset); bands * 2]; rows];
         for band in 0..bands {
-            let phase = self.visual_tick as f64 * 0.4 + band as f64 * 1.2;
-            let level = ((phase.sin() + 1.0) * 3.5) as usize;
-            out.push_str(glyphs[level.min(7)]);
-            out.push_str(glyphs[level.min(7)]);
-            out.push(' ');
+            let phase = self.visual_tick as f64 * 0.3 + band as f64 * 1.5;
+            let height = (((phase.sin() + 1.0) * 0.5) * (rows as f64 * 8.0)) as usize;
+            let full_rows = height / 8;
+            let remainder = height % 8;
+            let color = colors[band % colors.len()];
+            for row in 0..rows {
+                let from_bottom = rows - 1 - row;
+                let ch = if from_bottom < full_rows {
+                    '█'
+                } else if from_bottom == full_rows && remainder > 0 {
+                    glyphs[remainder]
+                } else {
+                    ' '
+                };
+                grid[row][band * 2] = (ch, color);
+                grid[row][band * 2 + 1] = (ch, color);
+            }
         }
-        truncate(&out, width)
+        grid.iter().map(|row| {
+            Line::from(row.iter().map(|(ch, color)| {
+                Span::styled(ch.to_string(), Style::default().fg(*color))
+            }).collect::<Vec<_>>())
+        }).collect()
+    }
+
+    fn starfield_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let stars = ['·', '∗', '✦', '★', '✶'];
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width.min(80) {
+                let seed = col.wrapping_mul(31337).wrapping_add(row.wrapping_mul(65537));
+                let speed = (seed % 4) + 1;
+                let x = (col + self.visual_tick * speed) % width.max(1);
+                let is_star = seed % 7 < 2;
+                if is_star && x < width {
+                    let ch = stars[seed % stars.len()];
+                    let color = if seed % 3 == 0 { c1 } else { c2 };
+                    let style = if seed % 5 == 0 {
+                        Style::default().fg(color).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(color)
+                    };
+                    spans.push(Span::styled(ch.to_string(), style));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+
+    fn matrix_spans(&self, width: usize, rows: usize, c1: Color) -> Vec<Line<'static>> {
+        let chars: Vec<char> = "ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱﾎﾃﾏｹﾒｴｶｷﾑﾕﾗｾﾈｽﾀﾇﾍ0123456789".chars().collect();
+        let dim = Color::Rgb(0, 80, 0);
+        let bright = c1;
+        let white = Color::Rgb(200, 255, 200);
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width.min(80) {
+                let seed = col.wrapping_mul(48271) % 32749;
+                let speed = (seed % 3) + 1;
+                let drop_pos = (self.visual_tick.wrapping_mul(speed).wrapping_add(seed)) % 13;
+                let is_head = drop_pos == 0 && row == (self.visual_tick.wrapping_add(seed)) % rows;
+                let is_trail = drop_pos < 4;
+                if is_head {
+                    let ch = chars[(seed.wrapping_add(self.visual_tick)) % chars.len()];
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(white).add_modifier(Modifier::BOLD)));
+                } else if is_trail {
+                    let ch = chars[(seed.wrapping_add(self.visual_tick).wrapping_add(row)) % chars.len()];
+                    let color = if drop_pos < 2 { bright } else { dim };
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(color)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+
+    fn fireworks_spans(&self, width: usize, rows: usize, c1: Color, c2: Color, c3: Color) -> Vec<Line<'static>> {
+        let sparks = ['*', '✦', '·', '✶', '+', '°'];
+        let colors = [c1, c2, c3];
+        let mut lines = vec![vec![Span::raw(" "); width.min(80)]; rows];
+        let num_bursts = 3;
+        for burst in 0..num_bursts {
+            let seed = burst * 17 + 42;
+            let cx = (seed * 7 + self.visual_tick / 3) % width.max(1);
+            let cy = rows / 2;
+            let age = self.visual_tick % 8;
+            let radius = age;
+            for dx in 0..=radius {
+                for dy in 0..=radius {
+                    if dx * dx + dy * dy <= radius * radius + 1 {
+                        let color = colors[(burst + dx + dy) % colors.len()];
+                        let ch = sparks[(dx + dy + self.visual_tick) % sparks.len()];
+                        for (sx, sy) in [(1i32, 1i32), (1, -1), (-1, 1), (-1, -1)] {
+                            let x = cx as i32 + dx as i32 * sx;
+                            let y = cy as i32 + dy as i32 * sy;
+                            if x >= 0 && (x as usize) < width.min(80) && y >= 0 && (y as usize) < rows {
+                                lines[y as usize][x as usize] = Span::styled(
+                                    ch.to_string(),
+                                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lines.into_iter().map(|row| Line::from(row)).collect()
+    }
+
+    fn dna_spans(&self, width: usize, rows: usize, c1: Color, c2: Color) -> Vec<Line<'static>> {
+        let bases = ['A', 'T', 'G', 'C'];
+        let mut lines = Vec::new();
+        for row in 0..rows {
+            let mut spans = Vec::new();
+            for col in 0..width.min(80) {
+                let phase1 = (self.visual_tick as f64 * 0.3 + col as f64 * 0.4).sin();
+                let phase2 = (self.visual_tick as f64 * 0.3 + col as f64 * 0.4).cos();
+                let y1 = ((phase1 + 1.0) * 0.5 * (rows.saturating_sub(1)) as f64) as usize;
+                let y2 = ((phase2 + 1.0) * 0.5 * (rows.saturating_sub(1)) as f64) as usize;
+                if row == y1 {
+                    let ch = bases[(col + self.visual_tick) % bases.len()];
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(c1).add_modifier(Modifier::BOLD)));
+                } else if row == y2 {
+                    let ch = bases[(col + self.visual_tick + 2) % bases.len()];
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(c2).add_modifier(Modifier::BOLD)));
+                } else if (row > y1.min(y2) && row < y1.max(y2)) && col % 4 == self.visual_tick % 4 {
+                    spans.push(Span::styled("─", Style::default().fg(Color::DarkGray)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        lines
+    }
+
+    fn minimal_spans(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
+        let text = self.now_playing
+            .as_ref()
+            .and_then(|p| self.track_by_path(p.to_string_lossy().as_ref()))
+            .map(|t| format!("♫ {}", t.display()))
+            .unwrap_or_else(|| String::from("♫ idle"));
+        let mut lines = vec![Line::raw(""); rows];
+        if rows > 0 {
+            lines[rows / 2] = Line::from(truncate(&text, width));
+        }
+        lines
     }
 }
 

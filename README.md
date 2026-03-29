@@ -1,4 +1,3 @@
-
 Working features:
 - MP3 folder scan with incremental loading
 - search/filter across band, album, song, and path
@@ -45,7 +44,7 @@ cargo run -- --root /path/to/music --visuals --visual-mode bars
 - `t` repeat-all on/off
 - `o` repeat-one on/off
 - `k` cycle skin (default, neon, amber, mono, retro)
-- `v` cycle visual mode (pulse, bars, wave, spectrum, bounce, rain, heartbeat, equalizer, minimal)
+- `v` cycle visual mode (pulse, bars, wave, spectrum, bounce, rain, heartbeat, equalizer, starfield, matrix, fireworks, dna, minimal)
 - `n` / `Down` next
 - `p` / `Up` previous
 - `s` stop
