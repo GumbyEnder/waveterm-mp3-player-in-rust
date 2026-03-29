@@ -47,6 +47,7 @@ struct App {
     visual_tick: usize,
     rng_state: u64,
     state_applied: bool,
+    last_nav_time: Instant,
     persisted_state: Option<AppState>,
     notice: Option<String>,
     should_quit: bool,
@@ -83,6 +84,7 @@ impl App {
             visual_tick: 0,
             rng_state: 0x1234_5678_9abc_def0,
             state_applied: false,
+            last_nav_time: Instant::now() - Duration::from_secs(1),
             persisted_state,
             notice: None,
             should_quit: false,
@@ -234,6 +236,7 @@ impl App {
             KeyCode::Char('t') => self.toggle_repeat(),
             KeyCode::Char('o') => self.toggle_repeat_one(),
             KeyCode::Char('k') => self.cycle_skin(),
+            KeyCode::Char('v') => self.cycle_visual_mode(),
             KeyCode::Left => self.seek_back(Duration::from_secs(5)),
             KeyCode::Right => self.seek_forward(Duration::from_secs(5)),
             KeyCode::Char('<') => self.seek_back(Duration::from_secs(30)),
@@ -255,6 +258,10 @@ impl App {
             self.selected = 0;
             return;
         }
+        if self.last_nav_time.elapsed() < Duration::from_millis(30) {
+            return;
+        }
+        self.last_nav_time = Instant::now();
         let max = self.filtered.len().saturating_sub(1);
         self.selected = if delta < 0 {
             self.selected.saturating_sub(delta.unsigned_abs() as usize)
@@ -377,6 +384,14 @@ impl App {
     fn cycle_skin(&mut self) {
         self.skin_index = (self.skin_index + 1) % Self::SKIN_COUNT;
         self.notice = Some(format!("skin: {}", Self::skin_name(self.skin_index)));
+    }
+
+    fn cycle_visual_mode(&mut self) {
+        let modes = ["pulse", "bars", "wave", "minimal"];
+        let current = modes.iter().position(|m| *m == self.config.visual_mode).unwrap_or(0);
+        let next = (current + 1) % modes.len();
+        self.config.visual_mode = modes[next].to_string();
+        self.notice = Some(format!("visual: {}", modes[next]));
     }
 
     const SKIN_COUNT: usize = 5;
@@ -610,7 +625,6 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3),
-                Constraint::Length(2),
                 Constraint::Length(3),
                 Constraint::Length(3),
                 Constraint::Min(8),
@@ -628,7 +642,7 @@ impl App {
         let shuffle_icon = if self.shuffle { "🔀" } else { "  " };
         let repeat_icon = if self.repeat_one { "🔂" } else if self.repeat { "🔁" } else { "  " };
         let status = format!(
-            "tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% {} {} | skin: {} | {}",
+            "tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% {} {} | visual: {} | skin: {}",
             self.filtered.len(),
             self.tracks.len(),
             filter_text,
@@ -636,20 +650,20 @@ impl App {
             (self.player.volume() * 100.0).round() as u32,
             shuffle_icon,
             repeat_icon,
+            self.config.visual_mode,
             Self::skin_name(self.skin_index),
-            self.notice.as_deref().unwrap_or(""),
         );
-        let now_playing_display = self.now_playing
+        let now_playing_text = self.now_playing
             .as_ref()
             .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
             .map(|track| {
                 let dur = track.duration_seconds
                     .map(|s| format!(" [{:02}:{:02}]", s / 60, s % 60))
                     .unwrap_or_default();
-                format!("♫ {}{} | {}", track.display(), dur, self.player.status_text())
+                format!("♫ {}{}  {}  remaining {}", track.display(), dur, self.player.progress_text(), self.player.remaining_text())
             })
             .unwrap_or_else(|| String::from("♫ idle — select a track and press enter"));
-        let visual = self.visual_line(areas[3].width as usize);
+        let visual = self.visual_line(areas[2].width as usize);
 
         let (progress_fg, progress_bg, _, border_color) = self.skin_colors();
         f.render_widget(
@@ -660,28 +674,20 @@ impl App {
             areas[0],
         );
         f.render_widget(
-            Paragraph::new(now_playing_display)
-                .block(Block::default().borders(Borders::ALL).title("Now Playing")
-                    .border_style(Style::default().fg(border_color)))
-                .wrap(Wrap { trim: true }),
-            areas[1],
-        );
-        let progress_label = format!("{}  remaining {}", self.player.progress_text(), self.player.remaining_text());
-        f.render_widget(
             Gauge::default()
-                .block(Block::default().borders(Borders::ALL).title("Progress")
+                .block(Block::default().borders(Borders::ALL).title(now_playing_text)
                     .border_style(Style::default().fg(border_color)))
                 .gauge_style(Style::default().fg(progress_fg).bg(progress_bg).add_modifier(Modifier::BOLD))
                 .ratio(self.player.progress_ratio())
-                .label(progress_label),
-            areas[2],
+                .label(format!("{}  remaining {}", self.player.progress_text(), self.player.remaining_text())),
+            areas[1],
         );
         f.render_widget(
             Paragraph::new(visual)
                 .block(Block::default().borders(Borders::ALL).title("Visual")
                     .border_style(Style::default().fg(border_color)))
                 .wrap(Wrap { trim: true }),
-            areas[3],
+            areas[2],
         );
 
         // Bottom area: split horizontally into tracks (left) and queue sidebar (right)
@@ -691,7 +697,7 @@ impl App {
                 Constraint::Length(2),
                 Constraint::Min(6),
             ])
-            .split(areas[4]);
+            .split(areas[3]);
 
         let selected_text = self
             .selected_track()
