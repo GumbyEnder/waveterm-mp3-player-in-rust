@@ -1,4 +1,3 @@
-## Current status
 
 Working features:
 - MP3 folder scan with incremental loading
@@ -46,7 +45,7 @@ cargo run -- --root /path/to/music --visuals --visual-mode bars
 - `t` repeat-all on/off
 - `o` repeat-one on/off
 - `k` cycle skin (default, neon, amber, mono, retro)
-- `v` cycle visual mode (pulse, bars, wave, minimal)
+- `v` cycle visual mode (pulse, bars, wave, spectrum, bounce, rain, heartbeat, equalizer, minimal)
 - `n` / `Down` next
 - `p` / `Up` previous
 - `s` stop

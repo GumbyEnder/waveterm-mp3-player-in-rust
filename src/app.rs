@@ -387,7 +387,7 @@ impl App {
     }
 
     fn cycle_visual_mode(&mut self) {
-        let modes = ["pulse", "bars", "wave", "minimal"];
+        let modes = ["pulse", "bars", "wave", "spectrum", "bounce", "rain", "heartbeat", "equalizer", "minimal"];
         let current = modes.iter().position(|m| *m == self.config.visual_mode).unwrap_or(0);
         let next = (current + 1) % modes.len();
         self.config.visual_mode = modes[next].to_string();
@@ -660,7 +660,7 @@ impl App {
                 let dur = track.duration_seconds
                     .map(|s| format!(" [{:02}:{:02}]", s / 60, s % 60))
                     .unwrap_or_default();
-                format!("♫ {}{}  {}  remaining {}", track.display(), dur, self.player.progress_text(), self.player.remaining_text())
+                format!("♫ {}{}", track.display(), dur)
             })
             .unwrap_or_else(|| String::from("♫ idle — select a track and press enter"));
         let visual = self.visual_line(areas[2].width as usize);
@@ -679,7 +679,7 @@ impl App {
                     .border_style(Style::default().fg(border_color)))
                 .gauge_style(Style::default().fg(progress_fg).bg(progress_bg).add_modifier(Modifier::BOLD))
                 .ratio(self.player.progress_ratio())
-                .label(format!("{}  remaining {}", self.player.progress_text(), self.player.remaining_text())),
+                .label(self.player.progress_text()),
             areas[1],
         );
         f.render_widget(
@@ -823,6 +823,11 @@ impl App {
         let body = match mode {
             "bars" => self.bars_visual(width.saturating_sub(20)),
             "wave" => self.wave_visual(width.saturating_sub(20)),
+            "spectrum" => self.spectrum_visual(width.saturating_sub(20)),
+            "bounce" => self.bounce_visual(width.saturating_sub(20)),
+            "rain" => self.rain_visual(width.saturating_sub(20)),
+            "heartbeat" => self.heartbeat_visual(width.saturating_sub(20)),
+            "equalizer" => self.equalizer_visual(width.saturating_sub(20)),
             "minimal" => format!(
                 "{} · {}",
                 label,
@@ -860,6 +865,71 @@ impl App {
         let mut out = String::new();
         for i in 0..width.max(12) {
             out.push_str(frames[(self.visual_tick + i) % frames.len()]);
+        }
+        truncate(&out, width)
+    }
+
+    fn spectrum_visual(&self, width: usize) -> String {
+        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let mut out = String::new();
+        for i in 0..width.min(32) {
+            let val = ((self.visual_tick as f64 * 0.3 + i as f64 * 0.7).sin() * 3.5 + 3.5) as usize;
+            out.push_str(glyphs[val.min(7)]);
+        }
+        truncate(&out, width)
+    }
+
+    fn bounce_visual(&self, width: usize) -> String {
+        let w = width.max(4);
+        let pos = self.visual_tick % (w * 2);
+        let ball_pos = if pos < w { pos } else { w * 2 - pos };
+        let mut out: Vec<char> = vec![' '; w];
+        if ball_pos < w {
+            out[ball_pos] = '●';
+        }
+        if ball_pos > 0 && ball_pos - 1 < w {
+            out[ball_pos - 1] = '·';
+        }
+        if ball_pos + 1 < w {
+            out[ball_pos + 1] = '·';
+        }
+        out.iter().collect()
+    }
+
+    fn rain_visual(&self, width: usize) -> String {
+        let drops = [".", ":", "|", "!", "│", "┃"];
+        let mut out = String::new();
+        for i in 0..width.min(48) {
+            let seed = (self.visual_tick.wrapping_mul(7) + i.wrapping_mul(13)) % 17;
+            if seed < 4 {
+                out.push_str(drops[seed % drops.len()]);
+            } else {
+                out.push(' ');
+            }
+        }
+        truncate(&out, width)
+    }
+
+    fn heartbeat_visual(&self, width: usize) -> String {
+        let pattern = ["_", "_", "▁", "▃", "█", "▇", "▃", "▁", "_", "_", "_", "▁", "▅", "▃", "▁", "_"];
+        let mut out = String::new();
+        for i in 0..width.min(48) {
+            let idx = (self.visual_tick + i) % pattern.len();
+            out.push_str(pattern[idx]);
+        }
+        truncate(&out, width)
+    }
+
+    fn equalizer_visual(&self, width: usize) -> String {
+        let bands = 16.min(width / 3);
+        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let mut out = String::new();
+        for band in 0..bands {
+            let phase = self.visual_tick as f64 * 0.4 + band as f64 * 1.2;
+            let level = ((phase.sin() + 1.0) * 3.5) as usize;
+            out.push_str(glyphs[level.min(7)]);
+            out.push_str(glyphs[level.min(7)]);
+            out.push(' ');
         }
         truncate(&out, width)
     }
