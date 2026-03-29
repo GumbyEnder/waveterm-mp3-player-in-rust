@@ -1,15 +1,16 @@
 use crate::library::{self, AppConfig, AppState, Track};
 use crate::player::{PlaybackState, PlayerBackend};
-use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
-use crossterm::style::{Attribute, Print, SetAttribute};
-use crossterm::terminal::{
-    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-    enable_raw_mode,
-};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::prelude::*;
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::Terminal;
 use std::error::Error;
-use std::io::{stdout, Stdout, Write};
+use std::io::{stdout, IsTerminal, Stdout};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -18,6 +19,10 @@ use std::time::{Duration, Instant};
 const SCAN_BATCH_SIZE: usize = 64;
 
 pub fn run(config: AppConfig) -> Result<(), Box<dyn Error>> {
+    if !stdout().is_terminal() {
+        return Err("waveterm-mp3-player-in-rust needs an interactive terminal".into());
+    }
+
     let mut app = App::new(config);
     app.run()
 }
@@ -36,6 +41,7 @@ struct App {
     player: PlayerBackend,
     visual_tick: usize,
     persisted_state: Option<AppState>,
+    notice: Option<String>,
     should_quit: bool,
 }
 
@@ -64,6 +70,7 @@ impl App {
             player: PlayerBackend::new(),
             visual_tick: 0,
             persisted_state,
+            notice: None,
             should_quit: false,
         };
         if let Some(state) = app.persisted_state.as_ref() {
@@ -74,23 +81,26 @@ impl App {
 
     fn run(&mut self) -> Result<(), Box<dyn Error>> {
         enable_raw_mode()?;
-        let mut out = stdout();
-        execute!(out, EnterAlternateScreen, Hide)?;
+        let mut stdout = stdout();
+        execute!(stdout, EnterAlternateScreen, Hide)?;
+        let backend = CrosstermBackend::new(stdout);
+        let mut terminal = Terminal::new(backend)?;
 
-        let result = self.event_loop(&mut out);
+        let result = self.event_loop(&mut terminal);
 
-        let _ = execute!(out, Show, LeaveAlternateScreen);
+        let _ = execute!(terminal.backend_mut(), Show, LeaveAlternateScreen);
         let _ = disable_raw_mode();
         self.save_state();
         result
     }
 
-    fn event_loop(&mut self, out: &mut Stdout) -> Result<(), Box<dyn Error>> {
+    fn event_loop(&mut self, terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<(), Box<dyn Error>> {
         self.start_scan();
         let mut last_draw = Instant::now() - Duration::from_secs(1);
 
         loop {
             self.drain_scan_messages();
+            self.tick_playback();
             if self.should_quit {
                 break;
             }
@@ -98,14 +108,14 @@ impl App {
             if event::poll(Duration::from_millis(40))? {
                 match event::read()? {
                     Event::Key(key) => self.handle_key(key),
-                    Event::Resize(_, _) => self.draw(out)?,
+                    Event::Resize(_, _) => {}
                     _ => {}
                 }
             }
 
             if last_draw.elapsed() >= Duration::from_millis(100) {
                 self.visual_tick = self.visual_tick.wrapping_add(1);
-                self.draw(out)?;
+                terminal.draw(|frame| self.draw(frame))?;
                 last_draw = Instant::now();
             }
         }
@@ -157,11 +167,17 @@ impl App {
                 }
                 ScanMsg::Error(err) => {
                     self.loading = false;
-                    self.search_query = format!("scan error: {err}");
+                    self.notice = Some(format!("scan error: {err}"));
                     self.rebuild_filter();
                     break;
                 }
             }
+        }
+    }
+
+    fn tick_playback(&mut self) {
+        if self.player.is_finished() {
+            self.advance_after_track_end();
         }
     }
 
@@ -214,10 +230,18 @@ impl App {
 
     fn play_selected(&mut self) {
         if let Some(track) = self.selected_track().cloned() {
-            self.player.play(track.path.clone());
-            self.now_playing = Some(track.path);
-            self.save_state();
+            if let Err(err) = self.play_path(track.path.clone()) {
+                self.notice = Some(err);
+            }
         }
+    }
+
+    fn play_path(&mut self, path: PathBuf) -> Result<(), String> {
+        self.player.play(path.clone())?;
+        self.now_playing = Some(path);
+        self.notice = None;
+        self.save_state();
+        Ok(())
     }
 
     fn toggle_playback(&mut self) {
@@ -226,6 +250,7 @@ impl App {
             PlaybackState::Paused => self.player.resume(),
             PlaybackState::Stopped => self.play_selected(),
         }
+        self.save_state();
     }
 
     fn stop_playback(&mut self) {
@@ -237,6 +262,32 @@ impl App {
     fn enqueue_selected(&mut self) {
         if let Some(track) = self.selected_track() {
             self.queue.push(track.path.clone());
+            self.save_state();
+        }
+    }
+
+    fn advance_after_track_end(&mut self) {
+        if let Some(path) = self.queue.first().cloned() {
+            self.queue.remove(0);
+            if let Err(err) = self.play_path(path) {
+                self.notice = Some(err);
+            }
+            return;
+        }
+
+        let current_index = self
+            .now_playing
+            .as_ref()
+            .and_then(|path| self.find_filtered_index_by_path(path.to_string_lossy().as_ref()))
+            .unwrap_or(self.selected);
+
+        let next_index = current_index.saturating_add(1);
+        if next_index < self.filtered.len() {
+            self.selected = next_index;
+            self.play_selected();
+        } else {
+            self.player.stop();
+            self.now_playing = None;
             self.save_state();
         }
     }
@@ -304,7 +355,7 @@ impl App {
                 if let Some(track) = self.track_by_path(path).cloned() {
                     self.now_playing = Some(track.path.clone());
                     if state.was_playing {
-                        self.player.play(track.path);
+                        let _ = self.player.play(track.path);
                     }
                 }
             }
@@ -341,20 +392,19 @@ impl App {
         library::save_state(&state);
     }
 
-    fn draw(&self, out: &mut Stdout) -> Result<(), Box<dyn Error>> {
-        let (width, height) = terminal::size()?;
-        execute!(out, MoveTo(0, 0), Clear(ClearType::All))?;
+    fn draw(&self, f: &mut Frame<'_>) {
+        let areas = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(3),
+                Constraint::Min(5),
+                Constraint::Length(4),
+            ])
+            .split(f.size());
 
-        let selected_text = self
-            .selected_track()
-            .map(|track| track.display())
-            .unwrap_or_else(|| String::from("<none>"));
-        let now_text = self
-            .now_playing
-            .as_ref()
-            .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
-            .map(|track| track.display())
-            .unwrap_or_else(|| String::from("idle"));
         let filter_text = if self.search_mode {
             format!("/{}", self.search_query)
         } else if self.search_query.is_empty() {
@@ -370,45 +420,86 @@ impl App {
             self.tracks.len(),
             filter_text,
             self.queue.len(),
-            now_text,
+            self.now_playing
+                .as_ref()
+                .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
+                .map(|track| track.display())
+                .unwrap_or_else(|| String::from("idle")),
             self.player.status_text(),
         );
         let controls = "controls: / search | enter play | space pause/resume | a queue | c clear | n/p next/prev | r rescan | q quit";
-        let visual = self.visual_line(width as usize);
+        let visual = self.visual_line(areas[2].width as usize);
 
-        queue_line(out, 0, 0, &truncate(&status, width as usize))?;
-        queue_line(out, 0, 1, &truncate(controls, width as usize))?;
-        queue_line(out, 0, 2, &truncate(&visual, width as usize))?;
-        queue_line(out, 0, 3, &truncate(&format!("selected: {}", selected_text), width as usize))?;
+        f.render_widget(
+            Paragraph::new(status)
+                .block(Block::default().borders(Borders::ALL).title("Status"))
+                .wrap(Wrap { trim: true }),
+            areas[0],
+        );
+        f.render_widget(
+            Paragraph::new(controls)
+                .block(Block::default().borders(Borders::ALL).title("Controls"))
+                .wrap(Wrap { trim: true }),
+            areas[1],
+        );
+        f.render_widget(
+            Paragraph::new(visual)
+                .block(Block::default().borders(Borders::ALL).title("Visual"))
+                .wrap(Wrap { trim: true }),
+            areas[2],
+        );
 
-        let start_row = 5;
-        let footer_rows = 3;
-        let available_rows = height.saturating_sub(start_row + footer_rows) as usize;
-        let visible_rows = available_rows.max(1);
-        let top = self.selected.saturating_sub(visible_rows / 2);
-        let bottom = (top + visible_rows).min(self.filtered.len());
+        let selected_text = self
+            .selected_track()
+            .map(|track| track.display())
+            .unwrap_or_else(|| String::from("<none>"));
+        let footer = format!(
+            "selected: {}\nloading: {} | search mode: {} | player: {}{}",
+            selected_text,
+            self.loading,
+            self.search_mode,
+            self.player.status_text(),
+            self.notice
+                .as_ref()
+                .map(|msg| format!(" | note: {}", msg))
+                .unwrap_or_default(),
+        );
+        f.render_widget(
+            Paragraph::new(footer)
+                .block(Block::default().borders(Borders::ALL).title("Details"))
+                .wrap(Wrap { trim: true }),
+            areas[3],
+        );
 
-        for (screen_offset, idx) in (top..bottom).enumerate() {
-            let actual_row = start_row + screen_offset as u16;
-            let track = &self.tracks[self.filtered[idx]];
-            let prefix = if Some(track.path.as_path()) == self.now_playing.as_deref() { "▶" } else { " " };
-            let line = format!("{} {:>4}  {}", prefix, idx + 1, track.display());
-            if idx == self.selected {
-                execute!(out, MoveTo(0, actual_row), SetAttribute(Attribute::Reverse), Print(truncate(&line, width as usize)), SetAttribute(Attribute::Reset))?;
-            } else {
-                queue_line(out, 0, actual_row, &truncate(&line, width as usize))?;
-            }
+        let mut list_state = ListState::default();
+        if !self.filtered.is_empty() {
+            list_state.select(Some(self.selected.min(self.filtered.len().saturating_sub(1))));
         }
 
-        let details_row = height.saturating_sub(3);
-        let details = self.selected_track().map(|track| {
-            format!("band: {} | album: {} | song: {} | file: {}", track.band, track.album, track.song, track.path.display())
-        }).unwrap_or_else(|| String::from("no tracks loaded yet"));
-        queue_line(out, 0, details_row, &truncate(&details, width as usize))?;
-        queue_line(out, 0, details_row + 1, &truncate(if self.loading { "loading library..." } else { "ready" }, width as usize))?;
-        queue_line(out, 0, details_row + 2, &truncate(&format!("search mode: {} | queue state: {}", self.search_mode, self.player.status_text()), width as usize))?;
-        out.flush()?;
-        Ok(())
+        let items: Vec<ListItem> = self
+            .filtered
+            .iter()
+            .enumerate()
+            .map(|(visible_idx, track_idx)| {
+                let track = &self.tracks[*track_idx];
+                let prefix = if Some(track.path.as_path()) == self.now_playing.as_deref() {
+                    "▶"
+                } else {
+                    " "
+                };
+                ListItem::new(format!("{} {:>4}  {}", prefix, visible_idx + 1, track.display()))
+            })
+            .collect();
+
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!("Tracks ({}/{})", self.filtered.len(), self.tracks.len())),
+            )
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+            .highlight_symbol("❯ ");
+        f.render_stateful_widget(list, areas[4], &mut list_state);
     }
 
     fn visual_line(&self, width: usize) -> String {
@@ -427,7 +518,15 @@ impl App {
         let body = match mode {
             "bars" => self.bars_visual(width.saturating_sub(20)),
             "wave" => self.wave_visual(width.saturating_sub(20)),
-            "minimal" => format!("{} · {}", label, self.now_playing.as_ref().and_then(|p| self.track_by_path(p.to_string_lossy().as_ref())).map(|t| t.display()).unwrap_or_else(|| String::from("idle"))),
+            "minimal" => format!(
+                "{} · {}",
+                label,
+                self.now_playing
+                    .as_ref()
+                    .and_then(|p| self.track_by_path(p.to_string_lossy().as_ref()))
+                    .map(|t| t.display())
+                    .unwrap_or_else(|| String::from("idle"))
+            ),
             _ => self.pulse_visual(width.saturating_sub(20)),
         };
 
@@ -483,11 +582,6 @@ fn scan_worker(root: PathBuf, full_scan: bool, cache_enabled: bool, tx: Sender<S
             let _ = tx.send(ScanMsg::Error(err.to_string()));
         }
     }
-}
-
-fn queue_line(out: &mut Stdout, x: u16, y: u16, text: &str) -> Result<(), Box<dyn Error>> {
-    execute!(out, MoveTo(x, y), Print(text))?;
-    Ok(())
 }
 
 fn truncate(text: &str, width: usize) -> String {

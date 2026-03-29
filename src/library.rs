@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -235,7 +235,36 @@ fn compare_paths(a: &PathBuf, b: &PathBuf) -> Ordering {
         .then_with(|| a.file_name().unwrap_or_default().to_string_lossy().cmp(&b.file_name().unwrap_or_default().to_string_lossy()))
 }
 
-fn track_from_path(path: &Path, _full_scan: bool) -> Track {
+fn track_from_path(path: &Path, full_scan: bool) -> Track {
+    let (path_band, path_album, path_song) = path_based_track(path);
+    let mut band = path_band;
+    let mut album = path_album;
+    let mut song = path_song;
+
+    if full_scan {
+        if let Some((id3_band, id3_album, id3_song)) = read_id3v1_tags(path).ok().flatten() {
+            if !id3_band.is_empty() {
+                band = id3_band;
+            }
+            if !id3_album.is_empty() {
+                album = id3_album;
+            }
+            if !id3_song.is_empty() {
+                song = id3_song;
+            }
+        }
+    }
+
+    Track {
+        path: path.to_path_buf(),
+        band,
+        album,
+        song,
+        duration_seconds: None,
+    }
+}
+
+fn path_based_track(path: &Path) -> (String, String, String) {
     let song = path
         .file_stem()
         .and_then(|v| v.to_str())
@@ -255,13 +284,33 @@ fn track_from_path(path: &Path, _full_scan: bool) -> Track {
         .unwrap_or(&album)
         .to_string();
 
-    Track {
-        path: path.to_path_buf(),
-        band,
-        album,
-        song,
-        duration_seconds: None,
+    (band, album, song)
+}
+
+fn read_id3v1_tags(path: &Path) -> io::Result<Option<(String, String, String)>> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len < 128 {
+        return Ok(None);
     }
+
+    file.seek(SeekFrom::End(-128))?;
+    let mut buf = [0u8; 128];
+    file.read_exact(&mut buf)?;
+    if &buf[0..3] != b"TAG" {
+        return Ok(None);
+    }
+
+    let title = decode_tag_field(&buf[3..33]);
+    let artist = decode_tag_field(&buf[33..63]);
+    let album = decode_tag_field(&buf[63..93]);
+
+    Ok(Some((artist, album, title)))
+}
+
+fn decode_tag_field(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
 }
 
 fn root_signature(root: &Path) -> io::Result<u128> {
