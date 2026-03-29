@@ -38,6 +38,7 @@ struct App {
     shuffle: bool,
     repeat: bool,
     repeat_one: bool,
+    skin_index: usize,
     search_query: String,
     search_mode: bool,
     loading: bool,
@@ -73,6 +74,7 @@ impl App {
             shuffle: false,
             repeat: false,
             repeat_one: false,
+            skin_index: 0,
             search_query: String::new(),
             search_mode: false,
             loading: true,
@@ -231,6 +233,7 @@ impl App {
             KeyCode::Char('z') => self.toggle_shuffle(),
             KeyCode::Char('t') => self.toggle_repeat(),
             KeyCode::Char('o') => self.toggle_repeat_one(),
+            KeyCode::Char('k') => self.cycle_skin(),
             KeyCode::Left => self.seek_back(Duration::from_secs(5)),
             KeyCode::Right => self.seek_forward(Duration::from_secs(5)),
             KeyCode::Char('<') => self.seek_back(Duration::from_secs(30)),
@@ -369,6 +372,35 @@ impl App {
         }
         self.notice = Some(if self.repeat_one { String::from("repeat-one on") } else { String::from("repeat-one off") });
         self.save_state();
+    }
+
+    fn cycle_skin(&mut self) {
+        self.skin_index = (self.skin_index + 1) % Self::SKIN_COUNT;
+        self.notice = Some(format!("skin: {}", Self::skin_name(self.skin_index)));
+    }
+
+    const SKIN_COUNT: usize = 5;
+
+    fn skin_name(index: usize) -> &'static str {
+        match index {
+            0 => "default",
+            1 => "neon",
+            2 => "amber",
+            3 => "mono",
+            4 => "retro",
+            _ => "default",
+        }
+    }
+
+    fn skin_colors(&self) -> (Color, Color, Color, Color) {
+        // (progress_fg, progress_bg, highlight_fg, border_fg)
+        match self.skin_index {
+            1 => (Color::Cyan, Color::DarkGray, Color::Magenta, Color::Cyan),          // neon
+            2 => (Color::Yellow, Color::DarkGray, Color::Yellow, Color::Yellow),        // amber
+            3 => (Color::White, Color::DarkGray, Color::White, Color::Gray),            // mono
+            4 => (Color::Green, Color::Black, Color::Red, Color::Green),                // retro
+            _ => (Color::Green, Color::Black, Color::White, Color::Reset),              // default
+        }
     }
 
     fn seek_forward(&mut self, delta: Duration) {
@@ -593,51 +625,61 @@ impl App {
             self.search_query.clone()
         };
 
+        let shuffle_icon = if self.shuffle { "🔀" } else { "  " };
+        let repeat_icon = if self.repeat_one { "🔂" } else if self.repeat { "🔁" } else { "  " };
         let status = format!(
-            "root: {} | tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% | now: {} | backend: {} | shuffle={} repeat={} repeat1={}",
-            self.config.root.display(),
+            "tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% {} {} | skin: {} | {}",
             self.filtered.len(),
             self.tracks.len(),
             filter_text,
             self.queue.len(),
             (self.player.volume() * 100.0).round() as u32,
-            self.now_playing
-                .as_ref()
-                .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
-                .map(|track| track.display())
-                .unwrap_or_else(|| String::from("idle")),
-            self.player.status_text(),
-            self.shuffle,
-            self.repeat,
-            self.repeat_one,
+            shuffle_icon,
+            repeat_icon,
+            Self::skin_name(self.skin_index),
+            self.notice.as_deref().unwrap_or(""),
         );
-        let controls = "/ search | enter play | space pause | ←/→ seek 5s | </> seek 30s | a queue | x rm | u/d move | c clear | +/- vol | [] queue nav | z shuffle | t repeat | o repeat-one | n/p nav | r rescan | q quit";
+        let now_playing_display = self.now_playing
+            .as_ref()
+            .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
+            .map(|track| {
+                let dur = track.duration_seconds
+                    .map(|s| format!(" [{:02}:{:02}]", s / 60, s % 60))
+                    .unwrap_or_default();
+                format!("♫ {}{} | {}", track.display(), dur, self.player.status_text())
+            })
+            .unwrap_or_else(|| String::from("♫ idle — select a track and press enter"));
         let visual = self.visual_line(areas[3].width as usize);
 
+        let (progress_fg, progress_bg, _, border_color) = self.skin_colors();
         f.render_widget(
             Paragraph::new(status)
-                .block(Block::default().borders(Borders::ALL).title("Status"))
+                .block(Block::default().borders(Borders::ALL).title("Status")
+                    .border_style(Style::default().fg(border_color)))
                 .wrap(Wrap { trim: true }),
             areas[0],
         );
         f.render_widget(
-            Paragraph::new(controls)
-                .block(Block::default().borders(Borders::ALL).title("Controls"))
+            Paragraph::new(now_playing_display)
+                .block(Block::default().borders(Borders::ALL).title("Now Playing")
+                    .border_style(Style::default().fg(border_color)))
                 .wrap(Wrap { trim: true }),
             areas[1],
         );
         let progress_label = format!("{}  remaining {}", self.player.progress_text(), self.player.remaining_text());
         f.render_widget(
             Gauge::default()
-                .block(Block::default().borders(Borders::ALL).title("Progress"))
-                .gauge_style(Style::default().fg(Color::Green).bg(Color::Black).add_modifier(Modifier::BOLD))
+                .block(Block::default().borders(Borders::ALL).title("Progress")
+                    .border_style(Style::default().fg(border_color)))
+                .gauge_style(Style::default().fg(progress_fg).bg(progress_bg).add_modifier(Modifier::BOLD))
                 .ratio(self.player.progress_ratio())
                 .label(progress_label),
             areas[2],
         );
         f.render_widget(
             Paragraph::new(visual)
-                .block(Block::default().borders(Borders::ALL).title("Visual"))
+                .block(Block::default().borders(Borders::ALL).title("Visual")
+                    .border_style(Style::default().fg(border_color)))
                 .wrap(Wrap { trim: true }),
             areas[3],
         );
@@ -660,7 +702,8 @@ impl App {
             "selected: {} | loading: {}{}", selected_text, self.loading, notice_text);
         f.render_widget(
             Paragraph::new(info_line)
-                .block(Block::default().borders(Borders::ALL).title("Info"))
+                .block(Block::default().borders(Borders::ALL).title("Info")
+                    .border_style(Style::default().fg(border_color)))
                 .wrap(Wrap { trim: true }),
             bottom_area[0],
         );
@@ -695,13 +738,15 @@ impl App {
             })
             .collect();
 
+        let (_, _, highlight_fg, _) = self.skin_colors();
         let list = List::new(items)
             .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border_color))
                     .title(format!("Tracks ({}/{})", self.filtered.len(), self.tracks.len())),
             )
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+            .highlight_style(Style::default().fg(highlight_fg).add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
         f.render_stateful_widget(list, main_split[0], &mut list_state);
 
@@ -728,8 +773,9 @@ impl App {
 
         let queue_title = format!("Queue ({})", self.queue.len());
         let queue_list = List::new(queue_items)
-            .block(Block::default().borders(Borders::ALL).title(queue_title))
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+            .block(Block::default().borders(Borders::ALL).title(queue_title)
+                .border_style(Style::default().fg(border_color)))
+            .highlight_style(Style::default().fg(highlight_fg).add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
         f.render_stateful_widget(queue_list, main_split[1], &mut queue_list_state);
     }

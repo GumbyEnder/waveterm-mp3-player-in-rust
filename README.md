@@ -1,4 +1,3 @@
-This repo keeps the same goal as the Python version, but the implementation is a native Rust TUI with real audio playback and much faster startup.
 
 ## Current status
 
@@ -47,6 +46,7 @@ cargo run -- --root /path/to/music --visuals --visual-mode bars
 - `z` shuffle on/off
 - `t` repeat-all on/off
 - `o` repeat-one on/off
+- `k` cycle skin (default, neon, amber, mono, retro)
 - `n` / `Down` next
 - `p` / `Up` previous
 - `s` stop
