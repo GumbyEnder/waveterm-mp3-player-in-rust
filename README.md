@@ -1,41 +1,62 @@
 
-Rust TUI rewrite of the WaveTerm MP3 player.
+Fast Rust rewrite of the WaveTerm MP3 player.
 
-This project copies the requirements of the Python `waveterm-mp3-player` project, but the implementation will be done in Rust with a terminal UI.
+This repo keeps the same goal as the Python version, but the implementation is a native Rust TUI with real audio playback and much faster startup.
 
-## Goals carried over
+## Current status
 
-- browse a folder tree of `.mp3` files
-- show short metadata like `band · album · song`
-- keep the now-playing status pinned at the top
-- support keyboard control
-  - `/` = search/filter
-  - `Enter` = play selected
-  - `Space` = play selected or pause/resume
-  - `a` = add selected track to the queue
-  - `c` = clear queue
-  - `n / p` = next / previous
-  - `s` = stop
-  - `r` = rescan
-  - `q` = quit
-- automatically advance to the next song when a track ends
-- search/filter by artist, album, song, filename, or path
-- queue / playlist mode
-- visual modes: pulse, bars, wave, minimal, auto
-- smarter startup caching
-- incremental loading so the UI fills immediately
-- now-playing persistence across launches
-- Windows, macOS, and Linux support
-- WaveTerm widget snippets for easy drop-in use
+Working features:
+- MP3 folder scan with incremental loading
+- search/filter across band, album, song, and path
+- queue support
+- now-playing persistence
+- real audio playback with pause/resume/stop
+- terminal visual line
+- cross-platform support tested on Linux and Windows
 
-## Planned Rust stack
+Notes:
+- `rodio` is used for audio playback
+- `ratatui` + `crossterm` power the TUI
+- cache/state are stored in the user profile / home directory
+- Windows testing path used so far: `mediavault/music` relative to the launch root
 
-- ratatui for layout/rendering
-- crossterm for terminal control
-- clap for CLI parsing
-- walkdir for filesystem traversal
-- serde / serde_json for cache + persistence
+## Usage
 
-## Status
+```bash
+cargo run -- --root /path/to/music
+```
 
-Scaffold only. No player UI or audio backend is wired up yet.
+Examples:
+
+```bash
+cargo run -- --root mediavault/music
+cargo run -- --root /path/to/music --full-scan
+cargo run -- --root /path/to/music --visuals --visual-mode bars
+```
+
+## Controls
+
+- `/` search/filter
+- `Enter` play selected
+- `Space` pause/resume
+- `a` add selected track to queue
+- `c` clear queue
+- `n` / `Down` next
+- `p` / `Up` previous
+- `s` stop
+- `r` rescan
+- `q` quit
+
+## Planned follow-up work
+
+1. Add deeper tag parsing beyond ID3v1
+2. Add volume control
+3. Improve queue UX and queue visibility
+4. Add progress / elapsed time display
+5. Add a WaveTerm widget snippet
+
+## Development notes
+
+- This repo is intentionally dependency-light where possible.
+- The current build has been pinned to versions compatible with the Linux Mint 22.3 toolchain here.
+- If you test on Windows, a normal Rust install via rustup is enough.
