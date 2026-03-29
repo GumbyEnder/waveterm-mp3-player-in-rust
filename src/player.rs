@@ -55,7 +55,15 @@ impl PlayerBackend {
     }
 
     pub fn play(&mut self, path: PathBuf) -> Result<(), String> {
+        self.play_from(path, Duration::ZERO)
+    }
+
+    pub fn play_from(&mut self, path: PathBuf, offset: Duration) -> Result<(), String> {
         let handle = self.handle.as_ref().ok_or_else(|| self.reason.clone())?;
+
+        if let Some(old) = self.sink.take() {
+            old.stop();
+        }
 
         let file = File::open(&path).map_err(|err| format!("{}: {}", path.display(), err))?;
         let source = Decoder::new(BufReader::new(file))
@@ -64,7 +72,11 @@ impl PlayerBackend {
 
         let sink = Sink::try_new(handle).map_err(|err| format!("audio sink error: {err}"))?;
         sink.set_volume(self.volume);
-        sink.append(source);
+        if offset.is_zero() {
+            sink.append(source);
+        } else {
+            sink.append(source.skip_duration(offset));
+        }
         sink.play();
 
         self.sink = Some(sink);
@@ -72,7 +84,7 @@ impl PlayerBackend {
         self.state = PlaybackState::Playing;
         self.reason = String::from("playing");
         self.started_at = Some(Instant::now());
-        self.accumulated = Duration::ZERO;
+        self.accumulated = offset;
         self.total_duration = total_duration;
         Ok(())
     }
@@ -109,6 +121,20 @@ impl PlayerBackend {
         self.total_duration = None;
     }
 
+    pub fn seek_relative(&mut self, delta: Duration) -> Result<(), String> {
+        let current = self.current.clone().ok_or_else(|| String::from("nothing to seek"))?;
+        let current_pos = self.elapsed();
+        let target = current_pos.saturating_add(delta);
+        self.play_from(current, target)
+    }
+
+    pub fn seek_back(&mut self, delta: Duration) -> Result<(), String> {
+        let current = self.current.clone().ok_or_else(|| String::from("nothing to seek"))?;
+        let current_pos = self.elapsed();
+        let target = current_pos.saturating_sub(delta);
+        self.play_from(current, target)
+    }
+
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 2.0);
         if let Some(sink) = self.sink.as_ref() {
@@ -140,6 +166,17 @@ impl PlayerBackend {
         }
     }
 
+    pub fn progress_ratio(&self) -> f64 {
+        match self.total_duration {
+            Some(total) if total.as_nanos() > 0 => {
+                let elapsed = self.elapsed().as_secs_f64();
+                let total = total.as_secs_f64().max(f64::EPSILON);
+                (elapsed / total).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     pub fn progress_text(&self) -> String {
         let elapsed = format_duration(self.elapsed());
         let total = self
@@ -147,6 +184,14 @@ impl PlayerBackend {
             .map(format_duration)
             .unwrap_or_else(|| String::from("--:--"));
         format!("{} / {}", elapsed, total)
+    }
+
+    pub fn remaining_text(&self) -> String {
+        match self.total_duration {
+            Some(total) if total > self.elapsed() => format_duration(total - self.elapsed()),
+            Some(_) => String::from("00:00"),
+            None => String::from("--:--"),
+        }
     }
 
     pub fn status_text(&self) -> String {

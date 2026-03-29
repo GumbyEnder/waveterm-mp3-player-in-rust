@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use rodio::{Decoder, Source};
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -36,6 +37,8 @@ pub struct AppState {
     pub queue_paths: Vec<String>,
     pub now_playing_path: Option<String>,
     pub was_playing: bool,
+    pub shuffle: bool,
+    pub repeat: bool,
     pub visuals: bool,
     pub visual_mode: String,
 }
@@ -126,6 +129,8 @@ pub fn load_state() -> Option<AppState> {
     let mut queue_paths = Vec::new();
     let mut now_playing_path = None;
     let mut was_playing = false;
+    let mut shuffle = false;
+    let mut repeat = false;
     let mut visuals = false;
     let mut visual_mode = String::from("pulse");
 
@@ -144,6 +149,8 @@ pub fn load_state() -> Option<AppState> {
                 }
                 "now" => now_playing_path = decode_optional_text(value),
                 "playing" => was_playing = value == "1",
+                "shuffle" => shuffle = value == "1",
+                "repeat" => repeat = value == "1",
                 "visuals" => visuals = value == "1",
                 "mode" => visual_mode = decode_text(value),
                 _ => {}
@@ -162,6 +169,8 @@ pub fn load_state() -> Option<AppState> {
         queue_paths,
         now_playing_path,
         was_playing,
+        shuffle,
+        repeat,
         visuals,
         visual_mode,
     })
@@ -259,12 +268,14 @@ fn track_from_path(path: &Path, full_scan: bool) -> Track {
         }
     }
 
+    let duration_seconds = if full_scan { read_duration_seconds(path).ok().flatten() } else { None };
+
     Track {
         path: path.to_path_buf(),
         band,
         album,
         song,
-        duration_seconds: None,
+        duration_seconds,
     }
 }
 
@@ -427,6 +438,14 @@ fn decode_utf16_payload(payload: &[u8], with_bom: bool) -> String {
     String::from_utf16_lossy(&units)
 }
 
+
+fn read_duration_seconds(path: &Path) -> io::Result<Option<u32>> {
+    let file = fs::File::open(path)?;
+    let decoder = Decoder::new(BufReader::new(file))
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    Ok(decoder.total_duration().map(|duration| duration.as_secs() as u32))
+}
+
 fn root_signature(root: &Path) -> io::Result<u128> {
     let metadata = fs::metadata(root)?;
     let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -474,11 +493,12 @@ fn decode_optional_text(value: &str) -> Option<String> {
 
 fn encode_track_line(track: &Track) -> String {
     format!(
-        "{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}",
         encode_text(&track.path.to_string_lossy()),
         encode_text(&track.band),
         encode_text(&track.album),
-        encode_text(&track.song)
+        encode_text(&track.song),
+        track.duration_seconds.map(|d| d.to_string()).unwrap_or_default()
     )
 }
 
@@ -492,6 +512,6 @@ fn decode_track_line(line: &str) -> Option<Track> {
         band: decode_text(parts[1]),
         album: decode_text(parts[2]),
         song: decode_text(parts[3]),
-        duration_seconds: None,
+        duration_seconds: parts.get(4).and_then(|v| if v.is_empty() { None } else { v.parse().ok() }),
     })
 }

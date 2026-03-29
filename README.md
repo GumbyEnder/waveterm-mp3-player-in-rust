@@ -1,4 +1,3 @@
-Fast Rust rewrite of the WaveTerm MP3 player.
 
 This repo keeps the same goal as the Python version, but the implementation is a native Rust TUI with real audio playback and much faster startup.
 
@@ -42,7 +41,11 @@ cargo run -- --root /path/to/music --visuals --visual-mode bars
 - `c` clear queue
 - `x` remove selected queue item
 - `[` / `]` move queue selection
+- `u` / `d` move queue item up/down
 - `+` / `-` volume up/down
+- `←` / `→` seek backward/forward 5s
+- `z` shuffle on/off
+- `t` repeat on/off
 - `n` / `Down` next
 - `p` / `Up` previous
 - `s` stop

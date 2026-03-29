@@ -7,7 +7,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScree
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
 use std::error::Error;
 use std::io::{stdout, IsTerminal, Stdout};
@@ -35,12 +35,15 @@ struct App {
     now_playing: Option<PathBuf>,
     queue: Vec<PathBuf>,
     queue_selected: usize,
+    shuffle: bool,
+    repeat: bool,
     search_query: String,
     search_mode: bool,
     loading: bool,
     scan_rx: Option<Receiver<ScanMsg>>,
     player: PlayerBackend,
     visual_tick: usize,
+    rng_state: u64,
     persisted_state: Option<AppState>,
     notice: Option<String>,
     should_quit: bool,
@@ -65,18 +68,23 @@ impl App {
             now_playing: None,
             queue: Vec::new(),
             queue_selected: 0,
+            shuffle: false,
+            repeat: false,
             search_query: String::new(),
             search_mode: false,
             loading: true,
             scan_rx: None,
             player: PlayerBackend::new(),
             visual_tick: 0,
+            rng_state: 0x1234_5678_9abc_def0,
             persisted_state,
             notice: None,
             should_quit: false,
         };
         if let Some(state) = app.persisted_state.as_ref() {
             app.search_query = state.search_query.clone();
+            app.shuffle = state.shuffle;
+            app.repeat = state.repeat;
         }
         app
     }
@@ -213,11 +221,17 @@ impl App {
             KeyCode::Char('x') => self.remove_selected_queue_item(),
             KeyCode::Char('[') => self.move_queue_selection(-1),
             KeyCode::Char(']') => self.move_queue_selection(1),
+            KeyCode::Char('u') => self.move_queue_item(-1),
+            KeyCode::Char('d') => self.move_queue_item(1),
+            KeyCode::Char('z') => self.toggle_shuffle(),
+            KeyCode::Char('t') => self.toggle_repeat(),
+            KeyCode::Left => self.seek_back(Duration::from_secs(5)),
+            KeyCode::Right => self.seek_forward(Duration::from_secs(5)),
             KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(0.05),
             KeyCode::Char('-') => self.adjust_volume(-0.05),
             KeyCode::Char('n') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('p') | KeyCode::Up => self.move_selection(-1),
-            KeyCode::Enter => self.play_selected(),
+            KeyCode::Enter => { let _ = self.play_selected(); },
             KeyCode::Char(' ') => self.toggle_playback(),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = self.filtered.len().saturating_sub(1),
@@ -238,12 +252,11 @@ impl App {
         };
     }
 
-    fn play_selected(&mut self) {
+    fn play_selected(&mut self) -> Result<(), String> {
         if let Some(track) = self.selected_track().cloned() {
-            if let Err(err) = self.play_path(track.path.clone()) {
-                self.notice = Some(err);
-            }
+            self.play_path(track.path.clone())?;
         }
+        Ok(())
     }
 
     fn play_path(&mut self, path: PathBuf) -> Result<(), String> {
@@ -258,7 +271,7 @@ impl App {
         match self.player.state() {
             PlaybackState::Playing => self.player.pause(),
             PlaybackState::Paused => self.player.resume(),
-            PlaybackState::Stopped => self.play_selected(),
+            PlaybackState::Stopped => { let _ = self.play_selected(); },
         }
         self.save_state();
     }
@@ -281,6 +294,7 @@ impl App {
         let new_volume = (self.player.volume() + delta).clamp(0.0, 2.0);
         self.player.set_volume(new_volume);
         self.notice = Some(format!("volume: {:>3}%", (new_volume * 100.0).round() as u32));
+        self.save_state();
     }
 
     fn move_queue_selection(&mut self, delta: isize) {
@@ -307,6 +321,52 @@ impl App {
         self.save_state();
     }
 
+    fn move_queue_item(&mut self, delta: isize) {
+        if self.queue.is_empty() || self.queue_selected >= self.queue.len() {
+            return;
+        }
+        let len = self.queue.len();
+        let old = self.queue_selected;
+        let new = if delta < 0 {
+            old.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            (old + delta as usize).min(len.saturating_sub(1))
+        };
+        if old != new {
+            self.queue.swap(old, new);
+            self.queue_selected = new;
+            self.save_state();
+        }
+    }
+
+    fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        self.notice = Some(if self.shuffle { String::from("shuffle on") } else { String::from("shuffle off") });
+        self.save_state();
+    }
+
+    fn toggle_repeat(&mut self) {
+        self.repeat = !self.repeat;
+        self.notice = Some(if self.repeat { String::from("repeat on") } else { String::from("repeat off") });
+        self.save_state();
+    }
+
+    fn seek_forward(&mut self, delta: Duration) {
+        match self.player.seek_relative(delta) {
+            Ok(()) => self.notice = Some(format!("seek +{}s", delta.as_secs())),
+            Err(err) => self.notice = Some(err),
+        }
+        self.save_state();
+    }
+
+    fn seek_back(&mut self, delta: Duration) {
+        match self.player.seek_back(delta) {
+            Ok(()) => self.notice = Some(format!("seek -{}s", delta.as_secs())),
+            Err(err) => self.notice = Some(err),
+        }
+        self.save_state();
+    }
+
     fn advance_after_track_end(&mut self) {
         if let Some(path) = self.queue.first().cloned() {
             self.queue.remove(0);
@@ -317,21 +377,63 @@ impl App {
             return;
         }
 
+        if self.filtered.is_empty() {
+            self.player.stop();
+            self.now_playing = None;
+            self.save_state();
+            return;
+        }
+
         let current_index = self
             .now_playing
             .as_ref()
             .and_then(|path| self.find_filtered_index_by_path(path.to_string_lossy().as_ref()))
             .unwrap_or(self.selected);
 
-        let next_index = current_index.saturating_add(1);
+        let next_index = if self.shuffle {
+            self.random_filtered_index_excluding(Some(current_index)).unwrap_or(current_index)
+        } else {
+            current_index.saturating_add(1)
+        };
+
         if next_index < self.filtered.len() {
             self.selected = next_index;
-            self.play_selected();
+            let _ = self.play_selected();
+        } else if self.repeat {
+            self.selected = 0;
+            let _ = self.play_selected();
         } else {
             self.player.stop();
             self.now_playing = None;
             self.save_state();
         }
+    }
+
+    fn random_filtered_index_excluding(&mut self, excluded: Option<usize>) -> Option<usize> {
+        let len = self.filtered.len();
+        if len == 0 {
+            return None;
+        }
+        if len == 1 {
+            return Some(0);
+        }
+        let mut idx = self.random_u64() as usize % len;
+        if Some(idx) == excluded {
+            idx = (idx + 1) % len;
+        }
+        Some(idx)
+    }
+
+    fn random_u64(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        if x == 0 {
+            x = 0x9E3779B97F4A7C15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
     }
 
     fn selected_track(&self) -> Option<&Track> {
@@ -428,6 +530,8 @@ impl App {
             queue_paths: self.queue.iter().map(|path| path.to_string_lossy().to_string()).collect(),
             now_playing_path: self.now_playing.as_ref().map(|path| path.to_string_lossy().to_string()),
             was_playing: self.player.is_playing(),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
             visuals: self.config.visuals,
             visual_mode: self.config.visual_mode.clone(),
         };
@@ -440,10 +544,10 @@ impl App {
             .constraints([
                 Constraint::Length(3),
                 Constraint::Length(2),
-                Constraint::Length(1),
                 Constraint::Length(3),
-                Constraint::Min(5),
+                Constraint::Length(3),
                 Constraint::Length(4),
+                Constraint::Min(6),
             ])
             .split(f.size());
 
@@ -456,13 +560,12 @@ impl App {
         };
 
         let status = format!(
-            "root: {} | tracks: {}/{} | filter: {} | queue: {} | progress: {} | vol: {:>3}% | now: {} | backend: {}",
+            "root: {} | tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% | now: {} | backend: {} | flags: shuffle={} repeat={}",
             self.config.root.display(),
             self.filtered.len(),
             self.tracks.len(),
             filter_text,
             self.queue.len(),
-            self.player.progress_text(),
             (self.player.volume() * 100.0).round() as u32,
             self.now_playing
                 .as_ref()
@@ -470,9 +573,11 @@ impl App {
                 .map(|track| track.display())
                 .unwrap_or_else(|| String::from("idle")),
             self.player.status_text(),
+            self.shuffle,
+            self.repeat,
         );
-        let controls = "controls: / search | enter play | space pause/resume | a queue | x remove | c clear | +/- volume | [ ] queue nav | n/p next/prev | r rescan | q quit";
-        let visual = self.visual_line(areas[2].width as usize);
+        let controls = "controls: / search | enter play | space pause/resume | ←/→ seek | a queue | x remove | u/d move item | c clear | +/- volume | [ ] queue nav | z shuffle | t repeat | n/p next/prev | r rescan | q quit";
+        let visual = self.visual_line(areas[3].width as usize);
 
         f.render_widget(
             Paragraph::new(status)
@@ -486,11 +591,20 @@ impl App {
                 .wrap(Wrap { trim: true }),
             areas[1],
         );
+        let progress_label = format!("{}  remaining {}", self.player.progress_text(), self.player.remaining_text());
+        f.render_widget(
+            Gauge::default()
+                .block(Block::default().borders(Borders::ALL).title("Progress"))
+                .gauge_style(Style::default().fg(Color::Green).bg(Color::Black).add_modifier(Modifier::BOLD))
+                .ratio(self.player.progress_ratio())
+                .label(progress_label),
+            areas[2],
+        );
         f.render_widget(
             Paragraph::new(visual)
                 .block(Block::default().borders(Borders::ALL).title("Visual"))
                 .wrap(Wrap { trim: true }),
-            areas[2],
+            areas[3],
         );
 
         let selected_text = self
@@ -498,12 +612,14 @@ impl App {
             .map(|track| track.display())
             .unwrap_or_else(|| String::from("<none>"));
         let footer = format!(
-            "selected: {}\nloading: {} | search mode: {} | player: {} | queue slot: {}{}\nqueue items: {}",
+            "selected: {}\nloading: {} | search mode: {} | player: {} | queue slot: {} | progress: {} | remain: {}{}\nqueue items: {}",
             selected_text,
             self.loading,
             self.search_mode,
             self.player.status_text(),
             self.queue_selected.saturating_add(1).min(self.queue.len().max(1)),
+            self.player.progress_text(),
+            self.player.remaining_text(),
             self.notice
                 .as_ref()
                 .map(|msg| format!(" | note: {}", msg))
@@ -514,7 +630,7 @@ impl App {
             Paragraph::new(footer)
                 .block(Block::default().borders(Borders::ALL).title("Details"))
                 .wrap(Wrap { trim: true }),
-            areas[3],
+            areas[4],
         );
 
         let mut list_state = ListState::default();
@@ -533,7 +649,8 @@ impl App {
                 } else {
                     " "
                 };
-                ListItem::new(format!("{} {:>4}  {}", prefix, visible_idx + 1, track.display()))
+                let duration = track.duration_seconds.map(|secs| format!(" [{:02}:{:02}]", secs / 60, secs % 60)).unwrap_or_default();
+                ListItem::new(format!("{} {:>4}  {}{}", prefix, visible_idx + 1, track.display(), duration))
             })
             .collect();
 
@@ -545,7 +662,7 @@ impl App {
             )
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
-        f.render_stateful_widget(list, areas[4], &mut list_state);
+        f.render_stateful_widget(list, areas[5], &mut list_state);
     }
 
     fn queue_summary(&self, max_items: usize) -> String {
