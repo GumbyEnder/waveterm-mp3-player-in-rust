@@ -39,6 +39,7 @@ pub struct AppState {
     pub was_playing: bool,
     pub shuffle: bool,
     pub repeat: bool,
+    pub repeat_one: bool,
     pub visuals: bool,
     pub visual_mode: String,
 }
@@ -131,6 +132,7 @@ pub fn load_state() -> Option<AppState> {
     let mut was_playing = false;
     let mut shuffle = false;
     let mut repeat = false;
+    let mut repeat_one = false;
     let mut visuals = false;
     let mut visual_mode = String::from("pulse");
 
@@ -151,6 +153,7 @@ pub fn load_state() -> Option<AppState> {
                 "playing" => was_playing = value == "1",
                 "shuffle" => shuffle = value == "1",
                 "repeat" => repeat = value == "1",
+                "repeat_one" => repeat_one = value == "1",
                 "visuals" => visuals = value == "1",
                 "mode" => visual_mode = decode_text(value),
                 _ => {}
@@ -171,6 +174,7 @@ pub fn load_state() -> Option<AppState> {
         was_playing,
         shuffle,
         repeat,
+        repeat_one,
         visuals,
         visual_mode,
     })
@@ -185,6 +189,9 @@ pub fn save_state(state: &AppState) {
     text.push_str(&format!("queue={}\n", state.queue_paths.iter().map(|s| encode_text(s)).collect::<Vec<_>>().join("|")));
     text.push_str(&format!("now={}\n", encode_optional_text(state.now_playing_path.as_deref())));
     text.push_str(&format!("playing={}\n", if state.was_playing { "1" } else { "0" }));
+    text.push_str(&format!("shuffle={}\n", if state.shuffle { "1" } else { "0" }));
+    text.push_str(&format!("repeat={}\n", if state.repeat { "1" } else { "0" }));
+    text.push_str(&format!("repeat_one={}\n", if state.repeat_one { "1" } else { "0" }));
     text.push_str(&format!("visuals={}\n", if state.visuals { "1" } else { "0" }));
     text.push_str(&format!("mode={}\n", encode_text(&state.visual_mode)));
     let _ = fs::write(state_path(), text);

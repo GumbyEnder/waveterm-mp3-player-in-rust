@@ -37,6 +37,7 @@ struct App {
     queue_selected: usize,
     shuffle: bool,
     repeat: bool,
+    repeat_one: bool,
     search_query: String,
     search_mode: bool,
     loading: bool,
@@ -44,6 +45,7 @@ struct App {
     player: PlayerBackend,
     visual_tick: usize,
     rng_state: u64,
+    state_applied: bool,
     persisted_state: Option<AppState>,
     notice: Option<String>,
     should_quit: bool,
@@ -70,6 +72,7 @@ impl App {
             queue_selected: 0,
             shuffle: false,
             repeat: false,
+            repeat_one: false,
             search_query: String::new(),
             search_mode: false,
             loading: true,
@@ -77,6 +80,7 @@ impl App {
             player: PlayerBackend::new(),
             visual_tick: 0,
             rng_state: 0x1234_5678_9abc_def0,
+            state_applied: false,
             persisted_state,
             notice: None,
             should_quit: false,
@@ -85,6 +89,7 @@ impl App {
             app.search_query = state.search_query.clone();
             app.shuffle = state.shuffle;
             app.repeat = state.repeat;
+            app.repeat_one = state.repeat_one;
         }
         app
     }
@@ -225,12 +230,15 @@ impl App {
             KeyCode::Char('d') => self.move_queue_item(1),
             KeyCode::Char('z') => self.toggle_shuffle(),
             KeyCode::Char('t') => self.toggle_repeat(),
+            KeyCode::Char('o') => self.toggle_repeat_one(),
             KeyCode::Left => self.seek_back(Duration::from_secs(5)),
             KeyCode::Right => self.seek_forward(Duration::from_secs(5)),
+            KeyCode::Char('<') => self.seek_back(Duration::from_secs(30)),
+            KeyCode::Char('>') => self.seek_forward(Duration::from_secs(30)),
             KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(0.05),
             KeyCode::Char('-') => self.adjust_volume(-0.05),
-            KeyCode::Char('n') | KeyCode::Down => self.move_selection(1),
-            KeyCode::Char('p') | KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('n') => self.move_selection(1),
+            KeyCode::Up | KeyCode::Char('p') => self.move_selection(-1),
             KeyCode::Enter => { let _ = self.play_selected(); },
             KeyCode::Char(' ') => self.toggle_playback(),
             KeyCode::Home => self.selected = 0,
@@ -347,7 +355,19 @@ impl App {
 
     fn toggle_repeat(&mut self) {
         self.repeat = !self.repeat;
-        self.notice = Some(if self.repeat { String::from("repeat on") } else { String::from("repeat off") });
+        if self.repeat {
+            self.repeat_one = false;
+        }
+        self.notice = Some(if self.repeat { String::from("repeat-all on") } else { String::from("repeat-all off") });
+        self.save_state();
+    }
+
+    fn toggle_repeat_one(&mut self) {
+        self.repeat_one = !self.repeat_one;
+        if self.repeat_one {
+            self.repeat = false;
+        }
+        self.notice = Some(if self.repeat_one { String::from("repeat-one on") } else { String::from("repeat-one off") });
         self.save_state();
     }
 
@@ -368,6 +388,16 @@ impl App {
     }
 
     fn advance_after_track_end(&mut self) {
+        // Repeat-one: replay the same track
+        if self.repeat_one {
+            if let Some(path) = self.now_playing.clone() {
+                if let Err(err) = self.play_path(path) {
+                    self.notice = Some(err);
+                }
+                return;
+            }
+        }
+
         if let Some(path) = self.queue.first().cloned() {
             self.queue.remove(0);
             self.queue_selected = self.queue_selected.saturating_sub(1);
@@ -474,6 +504,9 @@ impl App {
     }
 
     fn apply_persisted_state(&mut self) {
+        if self.state_applied {
+            return;
+        }
         let Some(state) = self.persisted_state.clone() else { return; };
         if self.search_query.is_empty() {
             self.search_query = state.search_query;
@@ -504,6 +537,7 @@ impl App {
                 }
             }
         }
+        self.state_applied = true;
     }
 
     fn track_by_path(&self, path: &str) -> Option<&Track> {
@@ -532,6 +566,7 @@ impl App {
             was_playing: self.player.is_playing(),
             shuffle: self.shuffle,
             repeat: self.repeat,
+            repeat_one: self.repeat_one,
             visuals: self.config.visuals,
             visual_mode: self.config.visual_mode.clone(),
         };
@@ -546,8 +581,7 @@ impl App {
                 Constraint::Length(2),
                 Constraint::Length(3),
                 Constraint::Length(3),
-                Constraint::Length(4),
-                Constraint::Min(6),
+                Constraint::Min(8),
             ])
             .split(f.size());
 
@@ -560,7 +594,7 @@ impl App {
         };
 
         let status = format!(
-            "root: {} | tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% | now: {} | backend: {} | flags: shuffle={} repeat={}",
+            "root: {} | tracks: {}/{} | filter: {} | queue: {} | vol: {:>3}% | now: {} | backend: {} | shuffle={} repeat={} repeat1={}",
             self.config.root.display(),
             self.filtered.len(),
             self.tracks.len(),
@@ -575,8 +609,9 @@ impl App {
             self.player.status_text(),
             self.shuffle,
             self.repeat,
+            self.repeat_one,
         );
-        let controls = "controls: / search | enter play | space pause/resume | ←/→ seek | a queue | x remove | u/d move item | c clear | +/- volume | [ ] queue nav | z shuffle | t repeat | n/p next/prev | r rescan | q quit";
+        let controls = "/ search | enter play | space pause | ←/→ seek 5s | </> seek 30s | a queue | x rm | u/d move | c clear | +/- vol | [] queue nav | z shuffle | t repeat | o repeat-one | n/p nav | r rescan | q quit";
         let visual = self.visual_line(areas[3].width as usize);
 
         f.render_widget(
@@ -607,32 +642,38 @@ impl App {
             areas[3],
         );
 
+        // Bottom area: split horizontally into tracks (left) and queue sidebar (right)
+        let bottom_area = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(2),
+                Constraint::Min(6),
+            ])
+            .split(areas[4]);
+
         let selected_text = self
             .selected_track()
             .map(|track| track.display())
             .unwrap_or_else(|| String::from("<none>"));
-        let footer = format!(
-            "selected: {}\nloading: {} | search mode: {} | player: {} | queue slot: {} | progress: {} | remain: {}{}\nqueue items: {}",
-            selected_text,
-            self.loading,
-            self.search_mode,
-            self.player.status_text(),
-            self.queue_selected.saturating_add(1).min(self.queue.len().max(1)),
-            self.player.progress_text(),
-            self.player.remaining_text(),
-            self.notice
-                .as_ref()
-                .map(|msg| format!(" | note: {}", msg))
-                .unwrap_or_default(),
-            self.queue_summary(4),
-        );
+        let notice_text = self.notice.as_ref().map(|msg| format!(" | {}", msg)).unwrap_or_default();
+        let info_line = format!(
+            "selected: {} | loading: {}{}", selected_text, self.loading, notice_text);
         f.render_widget(
-            Paragraph::new(footer)
-                .block(Block::default().borders(Borders::ALL).title("Details"))
+            Paragraph::new(info_line)
+                .block(Block::default().borders(Borders::ALL).title("Info"))
                 .wrap(Wrap { trim: true }),
-            areas[4],
+            bottom_area[0],
         );
 
+        let main_split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(70),
+                Constraint::Percentage(30),
+            ])
+            .split(bottom_area[1]);
+
+        // Track list (left)
         let mut list_state = ListState::default();
         if !self.filtered.is_empty() {
             list_state.select(Some(self.selected.min(self.filtered.len().saturating_sub(1))));
@@ -662,7 +703,35 @@ impl App {
             )
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
-        f.render_stateful_widget(list, areas[5], &mut list_state);
+        f.render_stateful_widget(list, main_split[0], &mut list_state);
+
+        // Queue sidebar (right)
+        let mut queue_list_state = ListState::default();
+        if !self.queue.is_empty() {
+            queue_list_state.select(Some(self.queue_selected.min(self.queue.len().saturating_sub(1))));
+        }
+
+        let queue_items: Vec<ListItem> = self
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(idx, path)| {
+                let label = path
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                let prefix = format!("{:>2}.", idx + 1);
+                ListItem::new(format!("{} {}", prefix, label))
+            })
+            .collect();
+
+        let queue_title = format!("Queue ({})", self.queue.len());
+        let queue_list = List::new(queue_items)
+            .block(Block::default().borders(Borders::ALL).title(queue_title))
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+            .highlight_symbol("❯ ");
+        f.render_stateful_widget(queue_list, main_split[1], &mut queue_list_state);
     }
 
     fn queue_summary(&self, max_items: usize) -> String {
