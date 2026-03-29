@@ -1,4 +1,3 @@
-
 Fast Rust rewrite of the WaveTerm MP3 player.
 
 This repo keeps the same goal as the Python version, but the implementation is a native Rust TUI with real audio playback and much faster startup.
@@ -41,19 +40,29 @@ cargo run -- --root /path/to/music --visuals --visual-mode bars
 - `Space` pause/resume
 - `a` add selected track to queue
 - `c` clear queue
+- `x` remove selected queue item
+- `[` / `]` move queue selection
+- `+` / `-` volume up/down
 - `n` / `Down` next
 - `p` / `Up` previous
 - `s` stop
 - `r` rescan
 - `q` quit
 
+## WaveTerm widget snippet
+
+```bash
+cd /mnt/nas/agents/hermes/waveterm-mp3-player-in-rust
+cargo run -- --root mediavault/music --visuals --visual-mode auto
+```
+
 ## Planned follow-up work
 
-1. Add deeper tag parsing beyond ID3v1
-2. Add volume control
+1. Deeper tag parsing beyond ID3v1
+2. Volume control polish
 3. Improve queue UX and queue visibility
-4. Add progress / elapsed time display
-5. Add a WaveTerm widget snippet
+4. Add progress / elapsed time display polish
+5. Add more WaveTerm widget presets
 
 ## Development notes
 

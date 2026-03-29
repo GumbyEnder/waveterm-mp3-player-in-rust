@@ -1,7 +1,8 @@
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
@@ -17,6 +18,10 @@ pub struct PlayerBackend {
     state: PlaybackState,
     current: Option<PathBuf>,
     reason: String,
+    volume: f32,
+    started_at: Option<Instant>,
+    accumulated: Duration,
+    total_duration: Option<Duration>,
 }
 
 impl PlayerBackend {
@@ -29,6 +34,10 @@ impl PlayerBackend {
                 state: PlaybackState::Stopped,
                 current: None,
                 reason: String::from("ready"),
+                volume: 1.0,
+                started_at: None,
+                accumulated: Duration::ZERO,
+                total_duration: None,
             },
             Err(err) => Self {
                 _stream: None,
@@ -37,21 +46,24 @@ impl PlayerBackend {
                 state: PlaybackState::Stopped,
                 current: None,
                 reason: format!("audio unavailable: {err}"),
+                volume: 1.0,
+                started_at: None,
+                accumulated: Duration::ZERO,
+                total_duration: None,
             },
         }
     }
 
     pub fn play(&mut self, path: PathBuf) -> Result<(), String> {
-        let handle = self
-            .handle
-            .as_ref()
-            .ok_or_else(|| self.reason.clone())?;
+        let handle = self.handle.as_ref().ok_or_else(|| self.reason.clone())?;
 
         let file = File::open(&path).map_err(|err| format!("{}: {}", path.display(), err))?;
         let source = Decoder::new(BufReader::new(file))
             .map_err(|err| format!("failed to decode {}: {err}", path.display()))?;
+        let total_duration = source.total_duration();
 
         let sink = Sink::try_new(handle).map_err(|err| format!("audio sink error: {err}"))?;
+        sink.set_volume(self.volume);
         sink.append(source);
         sink.play();
 
@@ -59,12 +71,18 @@ impl PlayerBackend {
         self.current = Some(path);
         self.state = PlaybackState::Playing;
         self.reason = String::from("playing");
+        self.started_at = Some(Instant::now());
+        self.accumulated = Duration::ZERO;
+        self.total_duration = total_duration;
         Ok(())
     }
 
     pub fn pause(&mut self) {
         if let Some(sink) = self.sink.as_ref() {
             sink.pause();
+            if let Some(started_at) = self.started_at.take() {
+                self.accumulated = self.accumulated.saturating_add(started_at.elapsed());
+            }
             self.state = PlaybackState::Paused;
             self.reason = String::from("paused");
         }
@@ -73,6 +91,7 @@ impl PlayerBackend {
     pub fn resume(&mut self) {
         if let Some(sink) = self.sink.as_ref() {
             sink.play();
+            self.started_at = Some(Instant::now());
             self.state = PlaybackState::Playing;
             self.reason = String::from("playing");
         }
@@ -85,6 +104,20 @@ impl PlayerBackend {
         self.current = None;
         self.state = PlaybackState::Stopped;
         self.reason = String::from("stopped");
+        self.started_at = None;
+        self.accumulated = Duration::ZERO;
+        self.total_duration = None;
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 2.0);
+        if let Some(sink) = self.sink.as_ref() {
+            sink.set_volume(self.volume);
+        }
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
     }
 
     pub fn is_playing(&self) -> bool {
@@ -98,6 +131,22 @@ impl PlayerBackend {
 
     pub fn state(&self) -> PlaybackState {
         self.state
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        match (self.state, self.started_at) {
+            (PlaybackState::Playing, Some(started_at)) => self.accumulated + started_at.elapsed(),
+            _ => self.accumulated,
+        }
+    }
+
+    pub fn progress_text(&self) -> String {
+        let elapsed = format_duration(self.elapsed());
+        let total = self
+            .total_duration
+            .map(format_duration)
+            .unwrap_or_else(|| String::from("--:--"));
+        format!("{} / {}", elapsed, total)
     }
 
     pub fn status_text(&self) -> String {
@@ -119,4 +168,11 @@ impl PlayerBackend {
                 .unwrap_or_else(|| String::from("paused")),
         }
     }
+}
+
+fn format_duration(duration: Duration) -> String {
+    let total_seconds = duration.as_secs();
+    let minutes = total_seconds / 60;
+    let seconds = total_seconds % 60;
+    format!("{:02}:{:02}", minutes, seconds)
 }

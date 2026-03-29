@@ -69,7 +69,7 @@ Usage:
 Flags:
   -h, --help        Show this help text
   --root PATH       Set the MP3 library root
-  --full-scan       Scan deeper for full-tag metadata later
+  --full-scan       Scan deeper for fuller tag metadata
   --visuals         Enable the terminal visual line
   --visual-mode MODE Choose pulse, bars, wave, minimal, or auto
   --no-cache        Skip library cache reads/writes

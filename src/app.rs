@@ -34,6 +34,7 @@ struct App {
     selected: usize,
     now_playing: Option<PathBuf>,
     queue: Vec<PathBuf>,
+    queue_selected: usize,
     search_query: String,
     search_mode: bool,
     loading: bool,
@@ -63,6 +64,7 @@ impl App {
             selected: 0,
             now_playing: None,
             queue: Vec::new(),
+            queue_selected: 0,
             search_query: String::new(),
             search_mode: false,
             loading: true,
@@ -204,7 +206,15 @@ impl App {
             KeyCode::Char('r') => self.start_scan(),
             KeyCode::Char('s') => self.stop_playback(),
             KeyCode::Char('a') => self.enqueue_selected(),
-            KeyCode::Char('c') => self.queue.clear(),
+            KeyCode::Char('c') => {
+                self.queue.clear();
+                self.queue_selected = 0;
+            }
+            KeyCode::Char('x') => self.remove_selected_queue_item(),
+            KeyCode::Char('[') => self.move_queue_selection(-1),
+            KeyCode::Char(']') => self.move_queue_selection(1),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(0.05),
+            KeyCode::Char('-') => self.adjust_volume(-0.05),
             KeyCode::Char('n') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('p') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Enter => self.play_selected(),
@@ -262,13 +272,45 @@ impl App {
     fn enqueue_selected(&mut self) {
         if let Some(track) = self.selected_track() {
             self.queue.push(track.path.clone());
+            self.queue_selected = self.queue.len().saturating_sub(1);
             self.save_state();
         }
+    }
+
+    fn adjust_volume(&mut self, delta: f32) {
+        let new_volume = (self.player.volume() + delta).clamp(0.0, 2.0);
+        self.player.set_volume(new_volume);
+        self.notice = Some(format!("volume: {:>3}%", (new_volume * 100.0).round() as u32));
+    }
+
+    fn move_queue_selection(&mut self, delta: isize) {
+        if self.queue.is_empty() {
+            self.queue_selected = 0;
+            return;
+        }
+        let max = self.queue.len().saturating_sub(1);
+        self.queue_selected = if delta < 0 {
+            self.queue_selected.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            (self.queue_selected + delta as usize).min(max)
+        };
+    }
+
+    fn remove_selected_queue_item(&mut self) {
+        if self.queue.is_empty() || self.queue_selected >= self.queue.len() {
+            return;
+        }
+        self.queue.remove(self.queue_selected);
+        if self.queue_selected >= self.queue.len() {
+            self.queue_selected = self.queue.len().saturating_sub(1);
+        }
+        self.save_state();
     }
 
     fn advance_after_track_end(&mut self) {
         if let Some(path) = self.queue.first().cloned() {
             self.queue.remove(0);
+            self.queue_selected = self.queue_selected.saturating_sub(1);
             if let Err(err) = self.play_path(path) {
                 self.notice = Some(err);
             }
@@ -414,12 +456,14 @@ impl App {
         };
 
         let status = format!(
-            "root: {} | tracks: {}/{} | filter: {} | queue: {} | now: {} | backend: {}",
+            "root: {} | tracks: {}/{} | filter: {} | queue: {} | progress: {} | vol: {:>3}% | now: {} | backend: {}",
             self.config.root.display(),
             self.filtered.len(),
             self.tracks.len(),
             filter_text,
             self.queue.len(),
+            self.player.progress_text(),
+            (self.player.volume() * 100.0).round() as u32,
             self.now_playing
                 .as_ref()
                 .and_then(|path| self.track_by_path(path.to_string_lossy().as_ref()))
@@ -427,7 +471,7 @@ impl App {
                 .unwrap_or_else(|| String::from("idle")),
             self.player.status_text(),
         );
-        let controls = "controls: / search | enter play | space pause/resume | a queue | c clear | n/p next/prev | r rescan | q quit";
+        let controls = "controls: / search | enter play | space pause/resume | a queue | x remove | c clear | +/- volume | [ ] queue nav | n/p next/prev | r rescan | q quit";
         let visual = self.visual_line(areas[2].width as usize);
 
         f.render_widget(
@@ -454,15 +498,17 @@ impl App {
             .map(|track| track.display())
             .unwrap_or_else(|| String::from("<none>"));
         let footer = format!(
-            "selected: {}\nloading: {} | search mode: {} | player: {}{}",
+            "selected: {}\nloading: {} | search mode: {} | player: {} | queue slot: {}{}\nqueue items: {}",
             selected_text,
             self.loading,
             self.search_mode,
             self.player.status_text(),
+            self.queue_selected.saturating_add(1).min(self.queue.len().max(1)),
             self.notice
                 .as_ref()
                 .map(|msg| format!(" | note: {}", msg))
                 .unwrap_or_default(),
+            self.queue_summary(4),
         );
         f.render_widget(
             Paragraph::new(footer)
@@ -500,6 +546,27 @@ impl App {
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
             .highlight_symbol("❯ ");
         f.render_stateful_widget(list, areas[4], &mut list_state);
+    }
+
+    fn queue_summary(&self, max_items: usize) -> String {
+        if self.queue.is_empty() {
+            return String::from("<empty>");
+        }
+        self.queue
+            .iter()
+            .enumerate()
+            .take(max_items)
+            .map(|(idx, path)| {
+                let marker = if idx == self.queue_selected { ">" } else { " " };
+                let label = path
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                format!("{} {}", marker, label)
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     fn visual_line(&self, width: usize) -> String {

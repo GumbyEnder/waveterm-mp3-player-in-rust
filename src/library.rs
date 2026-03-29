@@ -242,7 +242,11 @@ fn track_from_path(path: &Path, full_scan: bool) -> Track {
     let mut song = path_song;
 
     if full_scan {
-        if let Some((id3_band, id3_album, id3_song)) = read_id3v1_tags(path).ok().flatten() {
+        if let Some((id3_band, id3_album, id3_song)) = read_id3v2_tags(path)
+            .ok()
+            .flatten()
+            .or_else(|| read_id3v1_tags(path).ok().flatten())
+        {
             if !id3_band.is_empty() {
                 band = id3_band;
             }
@@ -311,6 +315,116 @@ fn read_id3v1_tags(path: &Path) -> io::Result<Option<(String, String, String)>> 
 fn decode_tag_field(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+
+fn read_id3v2_tags(path: &Path) -> io::Result<Option<(String, String, String)>> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0u8; 10];
+    if file.read_exact(&mut header).is_err() {
+        return Ok(None);
+    }
+    if &header[0..3] != b"ID3" {
+        return Ok(None);
+    }
+
+    let version = header[3];
+    let tag_size = synchsafe_to_u32([header[6], header[7], header[8], header[9]]) as usize;
+    let mut tag = vec![0u8; tag_size];
+    file.read_exact(&mut tag)?;
+
+    let mut band = String::new();
+    let mut album = String::new();
+    let mut song = String::new();
+    let mut idx = 0usize;
+
+    while idx + 10 <= tag.len() {
+        let frame_id = &tag[idx..idx + 4];
+        if frame_id.iter().all(|b| *b == 0) {
+            break;
+        }
+
+        let frame_size = if version == 4 {
+            synchsafe_to_u32([tag[idx + 4], tag[idx + 5], tag[idx + 6], tag[idx + 7]]) as usize
+        } else {
+            u32::from_be_bytes([tag[idx + 4], tag[idx + 5], tag[idx + 6], tag[idx + 7]]) as usize
+        };
+        let data_start = idx + 10;
+        let data_end = data_start.saturating_add(frame_size).min(tag.len());
+        if data_end <= data_start {
+            break;
+        }
+
+        let frame_name = std::str::from_utf8(frame_id).unwrap_or("");
+        let text = decode_id3_text(&tag[data_start..data_end]);
+        match frame_name {
+            "TPE1" | "TPE2" if band.is_empty() => band = text,
+            "TALB" if album.is_empty() => album = text,
+            "TIT2" if song.is_empty() => song = text,
+            _ => {}
+        }
+
+        idx = data_end;
+    }
+
+    if band.is_empty() && album.is_empty() && song.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((band, album, song)))
+    }
+}
+
+fn synchsafe_to_u32(bytes: [u8; 4]) -> u32 {
+    ((bytes[0] as u32) << 21)
+        | ((bytes[1] as u32) << 14)
+        | ((bytes[2] as u32) << 7)
+        | (bytes[3] as u32)
+}
+
+fn decode_id3_text(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+
+    let encoding = bytes[0];
+    let payload = &bytes[1..];
+    let text = match encoding {
+        0 | 3 => String::from_utf8_lossy(payload).to_string(),
+        1 => decode_utf16_payload(payload, true),
+        2 => decode_utf16_payload(payload, false),
+        _ => String::from_utf8_lossy(payload).to_string(),
+    };
+    text.trim_matches('\0').trim().to_string()
+}
+
+fn decode_utf16_payload(payload: &[u8], with_bom: bool) -> String {
+    if payload.len() < 2 {
+        return String::new();
+    }
+    let (little_endian, start) = if with_bom && payload.len() >= 2 {
+        match (payload[0], payload[1]) {
+            (0xFF, 0xFE) => (true, 2),
+            (0xFE, 0xFF) => (false, 2),
+            _ => (false, 0),
+        }
+    } else {
+        (false, 0)
+    };
+    let mut units = Vec::new();
+    let mut i = start;
+    while i + 1 < payload.len() {
+        let unit = if little_endian {
+            u16::from_le_bytes([payload[i], payload[i + 1]])
+        } else {
+            u16::from_be_bytes([payload[i], payload[i + 1]])
+        };
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+        i += 2;
+    }
+    String::from_utf16_lossy(&units)
 }
 
 fn root_signature(root: &Path) -> io::Result<u128> {
