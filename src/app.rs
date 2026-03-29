@@ -1,7 +1,7 @@
 use crate::library::{self, AppConfig, AppState, Track};
 use crate::player::{PlaybackState, PlayerBackend};
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
@@ -202,6 +202,9 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind != KeyEventKind::Press {
+            return;
+        }
         if self.search_mode {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => self.search_mode = false,
@@ -341,10 +344,6 @@ impl App {
     }
 
     fn enqueue_selected(&mut self) {
-        if self.last_nav_time.elapsed() < Duration::from_millis(50) {
-            return;
-        }
-        self.last_nav_time = Instant::now();
         if let Some(track) = self.selected_track() {
             self.queue.push(track.path.clone());
             self.queue_selected = self.queue.len().saturating_sub(1);
